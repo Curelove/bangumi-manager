@@ -17,13 +17,87 @@ module.exports = String.raw`
 @container bm7stage (min-width: 720px){
   .bm7-stage-grid{grid-template-columns:minmax(0,1.08fr) minmax(0,1fr);
     grid-template-areas:"hero hero" "roxy roxy" "pick side" "rhythm side" "lists lists";}
+  .bm7-stage-grid.is-no-pick{grid-template-areas:"hero hero" "roxy roxy" "rhythm side" "lists lists";}
+  .bm7-stage-grid.is-no-side{grid-template-columns:minmax(0,1fr);
+    grid-template-areas:"hero" "roxy" "pick" "rhythm" "lists";}
+  .bm7-stage-grid.is-no-side.is-no-pick{grid-template-columns:minmax(0,1fr);
+    grid-template-areas:"hero" "roxy" "rhythm" "lists";}
 }
 @container bm7stage (min-width: 1080px){
   .bm7-stage-grid{grid-template-columns:minmax(0,1fr) minmax(0,1.25fr) minmax(304px,.92fr);
     grid-template-areas:"hero hero side" "roxy roxy side" "pick rhythm side" "lists lists side";gap:16px;}
+  .bm7-stage-grid.is-no-pick{
+    grid-template-areas:"hero hero side" "roxy roxy side" "rhythm rhythm side" "lists lists side";}
+  .bm7-stage-grid.is-no-side{grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);
+    grid-template-areas:"hero hero" "roxy roxy" "pick rhythm" "lists lists";}
+  .bm7-stage-grid.is-no-side.is-no-pick{grid-template-columns:minmax(0,1fr);
+    grid-template-areas:"hero" "roxy" "rhythm" "lists";}
+  .bm7-stage-grid.is-no-lists{grid-template-areas:"hero hero side" "roxy roxy side" "pick rhythm side";}
+  .bm7-stage-grid.is-no-lists.is-no-pick{grid-template-areas:"hero hero side" "roxy roxy side" "rhythm rhythm side";}
+  .bm7-stage-grid.is-no-lists.is-no-side{grid-template-areas:"hero hero" "roxy roxy" "pick rhythm";}
+  .bm7-stage-grid.is-no-lists.is-no-side.is-no-pick{grid-template-areas:"hero" "roxy" "rhythm";}
   .bm7-area-side .bm7-panel-feed{flex:1 1 0;min-height:340px;}
   .bm7-area-side .bm7-panel-feed .bm7-panel-body{position:relative;flex:1 1 0;min-height:0;padding:0;}
   .bm7-area-side .bm7-panel-feed .bm7-feed-scroll{position:absolute;inset:12px 10px 12px 16px;overflow:auto;padding-right:6px;scrollbar-width:thin;}
+}
+.bm7-hero-head-right{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;}
+.bm7-root button.bm7-stage-layout-btn,button.bm7-stage-layout-btn{
+  appearance:none !important;-webkit-appearance:none !important;box-shadow:none !important;
+  display:inline-flex !important;align-items:center !important;gap:5px !important;
+  height:26px !important;min-height:26px !important;padding:0 9px !important;border-radius:999px !important;
+  border:1px solid color-mix(in srgb,var(--bm7-line) 85%,transparent) !important;
+  background:color-mix(in srgb,var(--bm7-surface) 66%,transparent) !important;
+  color:var(--bm7-ink-2) !important;font-size:12px !important;font-weight:600 !important;
+  line-height:1 !important;white-space:nowrap !important;cursor:pointer;
+  transition:border-color .15s ease,color .15s ease,background .15s ease;
+}
+.bm7-root button.bm7-stage-layout-btn:hover,button.bm7-stage-layout-btn:hover{
+  border-color:color-mix(in srgb,var(--bm7-accent) 48%,var(--bm7-line)) !important;
+  color:var(--bm7-ink) !important;background:var(--bm7-surface) !important;
+}
+
+/* ====================== v0.9.9 温和「新版亮点纸签」 ====================== */
+.bm9-whatsnew-card{
+  position:relative;display:flex;flex-direction:column;gap:10px;
+  margin:0 0 14px 0;padding:13px 16px 13px 18px;border-radius:14px;
+  border:1px solid color-mix(in srgb,var(--bm7-accent) 30%,var(--bm7-line));
+  background:color-mix(in srgb,var(--bm7-accent) 6%,var(--bm7-surface));
+  box-shadow:var(--bm7-shadow);min-width:0;overflow:hidden;
+}
+.bm9-whatsnew-card::before{
+  content:"";position:absolute;left:0;top:10px;bottom:10px;width:3.5px;border-radius:0 4px 4px 0;
+  background:var(--bm7-accent);opacity:.82;
+}
+.bm9-whatsnew-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;min-width:0;}
+.bm9-whatsnew-title-wrap{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;}
+.bm9-whatsnew-badge{
+  display:inline-flex;align-items:center;gap:4px;padding:2px 9px;border-radius:999px;
+  font-size:12px;font-weight:750;background:var(--bm7-accent);color:var(--bm7-accent-ink);flex-shrink:0;
+}
+.bm9-whatsnew-title{font-size:13.5px;font-weight:750;color:var(--bm7-ink);margin:0;}
+.bm9-whatsnew-close{
+  appearance:none !important;-webkit-appearance:none !important;box-shadow:none !important;
+  width:28px !important;height:28px !important;min-height:28px !important;padding:0 !important;
+  border-radius:8px !important;border:1px solid transparent !important;background:transparent !important;
+  color:var(--bm7-ink-2) !important;display:inline-flex !important;align-items:center;justify-content:center;cursor:pointer;
+}
+.bm9-whatsnew-close:hover{background:var(--bm7-surface-3) !important;color:var(--bm7-ink) !important;}
+.bm9-whatsnew-list{
+  margin:0;padding:0;list-style:none;
+  display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px 20px;
+}
+.bm9-whatsnew-item{
+  display:flex;align-items:flex-start;gap:0;font-size:12px;line-height:1.55;
+  color:var(--bm7-ink-2);min-width:0;padding-left:10px;
+  border-left:2px solid color-mix(in srgb,var(--bm7-accent) 40%,transparent);
+}
+.bm9-whatsnew-item strong{color:var(--bm7-ink);font-weight:700;}
+.bm9-whatsnew-dot{
+  display:none;
+}
+.bm9-whatsnew-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding-top:2px;}
+@media (max-width: 860px){
+  .bm9-whatsnew-list{grid-template-columns:minmax(0,1fr);gap:6px;}
 }
 @container bm7stage (min-width: 720px) and (max-width: 1079px){
   .bm7-area-side .bm7-panel-feed .bm7-feed-scroll{max-height:460px;overflow:auto;}

@@ -397,6 +397,20 @@ function createAnimeStageContext(plugin, items, deskRuntime = {}) {
       plugin.settings.v08LensPage = Math.max(0, Math.min(3, Number(idx) || 0));
       scheduleSaveSettings();
     },
+    homeStageSections: Object.assign(
+      { live: true, pick: true, feed: true, lists: true },
+      plugin.settings && typeof plugin.settings.homeStageSections === "object"
+        ? plugin.settings.homeStageSections
+        : {}
+    ),
+    onHomeStageSectionsChange: async (nextMap) => {
+      if (!plugin || !plugin.settings) return;
+      plugin.settings.homeStageSections = Object.assign(
+        { live: true, pick: true, feed: true, lists: true },
+        nextMap || {}
+      );
+      await plugin.saveSettings().catch(() => {});
+    },
     addNew: () => {
       if (typeof plugin.openSingleAnimeImportModal === "function") {
         plugin.openSingleAnimeImportModal("");

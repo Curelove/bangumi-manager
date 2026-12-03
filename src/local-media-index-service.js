@@ -15,6 +15,7 @@ const {
 } = require("./platform-env.js");
 const noteUtils = require("./note-utils.js");
 const { getSafeFileName } = require("./note-manager.js");
+const preferenceCascade = require("./preference-cascade-service.js");
 
 let obsidianMod = null;
 try {
@@ -291,6 +292,14 @@ async function migrateAnimeBindingKey(plugin, oldKeyRaw, newKeyRaw, nextNotePath
         changed = true;
       }
     }
+  }
+
+  if (
+    preferenceCascade &&
+    typeof preferenceCascade.migrateAnimePreferenceOverrideKey === "function" &&
+    preferenceCascade.migrateAnimePreferenceOverrideKey(plugin, oldKey, newKey)
+  ) {
+    changed = true;
   }
 
   if (changed) {
@@ -1395,8 +1404,159 @@ async function readDirectoryEntriesAsync(dirPath, options = {}) {
 
 /* ============================== 智能预扫描匹配 ============================== */
 
-const CLEAN_BRACKETS_RX = /\[[^\]]*\]|\([^\)]*\)|【[^】]*】/g;
-const CLEAN_TECH_RX = /\b(?:1080[pi]?|720p|2160p|4k|uhd|fhd|bdrip|webrip|web-dl|bluray|x264|x265|hevc|avc|av1|10bit|8bit|flac|aac|mp4|mkv|chs|cht|gb|big5|jpn|sub|raw|fin|end)\b/gi;
+const CLEAN_BRACKETS_RX = /\[[^\]]*\]|\([^\)]*\)|【[^】]*】|（[^）]*）/g;
+const CLEAN_TECH_RX = /\b(?:1080[pi]?|720[pi]?|2160[pi]?|480p|4k|uhd|fhd|bdrip|bd-rip|bdmv|bluray|blu-ray|webrip|web-dl|webdl|dvdrip|remux|x264|x265|h\.?264|h\.?265|hevc|avc|av1|10bit|8bit|ma10p|hi10p|flac|aac|ac3|dts|mp4|mkv|avi|mov|wmv|flv|webm|baha|b-global|bilibili|chs|cht|gb|big5|jpsc|jptc|jpn|sub|subs|raw|fin|end|complete|collection|batch|tvrip|hdtv)\b/gi;
+const CLEAN_CN_SPEC_RX = /(?:简繁日内封字幕|简繁内封字幕|简繁内封|繁简内封|简日双语|繁日双语|双语内封|简日|繁日|简中|繁中|简体|繁体|内封字幕|外挂字幕|内嵌字幕|生肉|无字幕|无修|合集包|全集包|季度全集|完结合集|全集|合集|精校|修正版|洗版)/gi;
+const CN_SEASON_NUMS = ["", "一", "二", "三", "四", "五", "六", "七", "八", "九", "十"];
+
+function parseChineseDigitToInt(ch) {
+  const map = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 };
+  const s = String(ch || "").trim();
+  if (/^\d+$/.test(s)) return parseInt(s, 10);
+  if (map[s]) return map[s];
+  if (s.startsWith("十") && s.length === 2 && map[s[1]]) return 10 + map[s[1]];
+  return null;
+}
+
+/**
+ * 从本地番剧文件夹名 / 视频文件名清洗出干净的 Bangumi 搜索词，
+ * 自动剥离字幕组、分辨率/编码/语言、集数区间等噪音，同时保留续作季数与剧场版线索。
+ */
+function extractCleanAnimeQueryFromFolderName(folderName) {
+  const rawName = normalizeUnicodeNfc(String(folderName || "").trim());
+  if (!rawName) {
+    return {
+      query: "",
+      baseTitle: "",
+      altQueries: [],
+      seasonHint: null,
+      seasonTag: "",
+      isMovie: false,
+      rawName: ""
+    };
+  }
+
+  // 仅剥离已知视频扩展名（不误伤 Dr. Stone 等带点番名）
+  let work = rawName.replace(/\.(?:mp4|mkv|avi|mov|wmv|flv|webm|m4v|ts|rmvb|mpg|mpeg)$/i, "").trim();
+
+  const isMovie = /剧场版|劇場版|\b(?:movie|film|gekijouban)\b/i.test(work);
+
+  // 1) 在剥离括号前先提取续作季数与 Final Season 线索
+  let seasonHint = null;
+  let seasonTag = "";
+  const hasFinalSeason = /final\s*season|最终季|最終季|完结篇|完結篇/i.test(work);
+  const seasonMatches = [
+    work.match(/第\s*([一二三四五六七八九十\d]+)\s*[季期部]/i),
+    work.match(/(?:season|series)\s*0?(\d{1,2})\b/i),
+    work.match(/\b(\d{1,2})(?:nd|rd|th)\s+season\b/i),
+    work.match(/(?:^|[\s._\-([【（])s0?([2-9]|1\d)(?:$|[\s._\-)\]】）])/i)
+  ];
+  for (const m of seasonMatches) {
+    if (m && m[1]) {
+      const n = parseChineseDigitToInt(m[1]);
+      if (Number.isFinite(n) && n >= 2 && n <= 20) {
+        seasonHint = n;
+        break;
+      }
+    }
+  }
+  const partMatch = work.match(/\bpart\s*0?([2-9])\b/i);
+  const partHint = partMatch && partMatch[1] ? parseInt(partMatch[1], 10) : null;
+  if (hasFinalSeason) {
+    seasonTag = partHint ? `Final Season Part ${partHint}` : "Final Season";
+  } else if (seasonHint && seasonHint >= 2) {
+    seasonTag = seasonHint <= 10 ? `第${CN_SEASON_NUMS[seasonHint]}季` : `第${seasonHint}季`;
+  }
+
+  // 2) 提取括号外正文；若整个文件夹名都在括号里，则挑选最像番名的括号段
+  const stripBrackets = (str) => str.replace(CLEAN_BRACKETS_RX, " ");
+  let stripped = stripBrackets(work).trim();
+  const cleanTokens = (str) =>
+    String(str || "")
+      .replace(CLEAN_TECH_RX, " ")
+      .replace(CLEAN_CN_SPEC_RX, " ")
+      .replace(/(?:^|[\s._\-])(?:ep?|vol\.?)?\s*\d{1,3}\s*[-~～]\s*\d{1,3}(?:\s*(?:fin|end|话|集|話))?(?=$|[\s._\-])/gi, " ")
+      .replace(/全\s*\d{1,3}\s*[话集話]/g, " ")
+      .replace(/第\s*\d{1,3}(?:\s*[-~～]\s*\d{1,3})?\s*[话集話]/g, " ")
+      .replace(/(?:^|[\s._\-])(?:19\d{2}|20\d{2})(?=$|[\s._\-])/g, " ")
+      .replace(/(?:^|[\s._\-])(?:season\s*0?\d{1,2}|\d{1,2}(?:nd|rd|th)\s+season|s0?\d{1,2})(?=$|[\s._\-])/gi, " ")
+      .replace(/第\s*[一二三四五六七八九十\d]+\s*[季期部]/g, " ")
+      .replace(/final\s*season(?:\s*part\s*\d+)?/gi, " ")
+      .replace(/[|_]+/g, " ")
+      .replace(/\s*[-–—]+\s*$/g, "")
+      .replace(/^\s*[-–—]+\s*/g, "")
+      .replace(/\s{2,}/g, " ")
+      .trim();
+
+  let cleanedBody = cleanTokens(stripped);
+  if (!cleanedBody || cleanedBody.length < 2) {
+    const bracketChunks = Array.from(work.matchAll(/\[([^\]]+)\]|【([^】]+)】|\(([^\)]+)\)|（([^）]+)）/g))
+      .map((m) => cleanTokens(m[1] || m[2] || m[3] || m[4] || ""))
+      .filter((s) => s.length >= 2 && !/^\d+$/.test(s));
+    if (bracketChunks.length > 0) {
+      bracketChunks.sort((a, b) => {
+        const aCjk = /[\u4e00-\u9fff\u3040-\u30ff]/.test(a) ? 1 : 0;
+        const bCjk = /[\u4e00-\u9fff\u3040-\u30ff]/.test(b) ? 1 : 0;
+        if (bCjk !== aCjk) return bCjk - aCjk;
+        return b.length - a.length;
+      });
+      cleanedBody = bracketChunks[0];
+    }
+  }
+
+  // 3) 拆分「中文名 / 日文名 / 英文名」双语斜杠，优先选含汉字/假名的主名，其余进 altQueries
+  const segments = cleanedBody
+    .split(/\s*\/\s*|\s+-\s+(?=[A-Za-z\u3040-\u30ff\u4e00-\u9fff])/)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 2);
+
+  let baseTitle = cleanedBody;
+  const altQueries = [];
+  if (segments.length > 1) {
+    const cjkFirst = segments.find((s) => /[\u4e00-\u9fff]/.test(s)) || segments[0];
+    baseTitle = cjkFirst;
+    for (const seg of segments) {
+      if (seg !== baseTitle && !altQueries.includes(seg)) {
+        altQueries.push(seg);
+      }
+    }
+  }
+
+  if (!baseTitle) {
+    baseTitle = rawName;
+  }
+
+  // 4) 拼回续作季数线索，防止第二季误匹配到第一季
+  let query = baseTitle;
+  const baseHasCjk = /[\u4e00-\u9fff\u3040-\u30ff]/.test(baseTitle);
+  if (hasFinalSeason && !/final|最终|最終|完结|完結/i.test(baseTitle)) {
+    query = `${baseTitle} ${seasonTag}`.trim();
+    altQueries.push(`${baseTitle} 最终季`.trim());
+  } else if (seasonHint && seasonHint >= 2) {
+    const cnSeason = seasonHint <= 10 ? `第${CN_SEASON_NUMS[seasonHint]}季` : `第${seasonHint}季`;
+    if (baseHasCjk) {
+      query = `${baseTitle} ${cnSeason}`.trim();
+      altQueries.push(`${baseTitle} Season ${seasonHint}`.trim());
+    } else {
+      query = `${baseTitle} Season ${seasonHint}`.trim();
+      altQueries.push(`${baseTitle} ${cnSeason}`.trim());
+    }
+  }
+
+  if (baseTitle && baseTitle !== query && !altQueries.includes(baseTitle)) {
+    altQueries.push(baseTitle);
+  }
+
+  return {
+    query,
+    baseTitle,
+    altQueries: Array.from(new Set(altQueries.filter(Boolean))),
+    seasonHint,
+    seasonTag,
+    isMovie,
+    rawName
+  };
+}
 
 function normalizeMatchText(raw) {
   return normalizeUnicodeNfc(String(raw || ""))
@@ -1920,6 +2080,7 @@ module.exports = {
   clearStagingPool,
   inspectStagingPoolHealth,
   readDirectoryEntriesAsync,
+  extractCleanAnimeQueryFromFolderName,
   scanLocalDirectoriesForSuggestions,
   detectDriveRelinkCandidates,
   applyPathPrefixRemap,

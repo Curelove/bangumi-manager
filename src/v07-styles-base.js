@@ -125,6 +125,8 @@ module.exports = String.raw`
   --background-secondary-alt: var(--bm7-surface-3);
   --background-modifier-border: var(--bm7-line);
   --background-modifier-hover: var(--bm7-surface-3);
+  --background-modifier-form-field: var(--bm7-surface);
+  --background-modifier-form-field-highlighted: var(--bm7-surface-2);
   --text-normal: var(--bm7-ink);
   --text-muted: var(--bm7-ink-2);
   --text-faint: var(--bm7-ink-3);

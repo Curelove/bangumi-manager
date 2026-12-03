@@ -274,6 +274,26 @@ var DEFAULT_SETTINGS = {
   qbittorrentExecutablePath: "",
   qbittorrentSkipDialog: true,
   qbittorrentAutoCreateFolder: true,
+  downloadQuickSetupCompleted: false,
+  defaultDownloaderId: "auto",
+  downloadUiMode: "quick",
+  preferredLangBucket: "auto",
+  preferredContainer: "auto",
+  preferredResolution: "auto",
+  qbWebUiUrl: "http://127.0.0.1:8080",
+  qbWebUiUsername: "",
+  qbWebUiPassword: "",
+  aria2RpcPreset: "motrix",
+  aria2RpcUrl: "http://127.0.0.1:16800/jsonrpc",
+  aria2RpcSecret: "",
+  animePreferenceOverrides: {},
+  lastSeenWhatsNewVersion: "",
+  homeStageSections: {
+    live: true,
+    pick: true,
+    feed: true,
+    lists: true
+  },
   workspaceDefaultMode: "auto",
   workspaceModeCustomized: false,
   workspaceTabOrder: ["desk", "catalog", "ratings", "character", "gallery", "voice", "game"],
@@ -7644,6 +7664,12 @@ if (this.settings.seasonViewMode === "current") {
     this.settings.dashboardSectionOrder = [];
     this.settings.dashboardSectionCollapsed = {};
     this.settings.dashboardSectionHidden = {};
+    this.settings.homeStageSections = {
+      live: true,
+      pick: true,
+      feed: true,
+      lists: true
+    };
     if (!Array.isArray(this.settings.customQuerySections) || this.settings.customQuerySections.length === 0) {
       this.settings.customQuerySections = [Object.assign({}, DEFAULT_PRESET_QUERY_SECTION)];
     }

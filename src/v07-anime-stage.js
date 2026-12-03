@@ -20,6 +20,7 @@ const {
   segmented,
   button,
   iconButton,
+  toggleRow,
   popover,
   closeAllPopovers,
   panel,
@@ -859,6 +860,88 @@ function renderAnimeStage(host, ctx) {
   stage.appendChild(grid);
   host.appendChild(stage);
 
+  const sectionVis = Object.assign(
+    { live: true, pick: true, feed: true, lists: true },
+    ctx.homeStageSections && typeof ctx.homeStageSections === "object" ? ctx.homeStageSections : {}
+  );
+  const showLive = Boolean(ctx.live && sectionVis.live !== false);
+  const showPick = sectionVis.pick !== false;
+  const showFeed = sectionVis.feed !== false;
+  const showLists = Boolean(ctx.lists && sectionVis.lists !== false);
+  const showSide = showLive || showFeed;
+
+  grid.classList.toggle("is-no-side", !showSide);
+  grid.classList.toggle("is-no-pick", !showPick);
+  grid.classList.toggle("is-no-lists", !showLists);
+
+  const visibleCount = [sectionVis.live !== false, showPick, showFeed, sectionVis.lists !== false].filter(Boolean).length;
+  const buildLayoutToggleButton = () => {
+    const labelText = visibleCount < 4 ? `版面显示 · ${visibleCount}/4` : "版面显示";
+    const btn = h(
+      "button.bm7-stage-layout-btn",
+      {
+        attr: {
+          type: "button",
+          title: "自定义追番首屏下方各次级板块的显示或收起（实时重排，不留空白）",
+          "data-stage-action": "layout-visibility"
+        },
+        on: {
+          click: (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            popover(
+              btn,
+              (box, close) => {
+                const defs = [
+                  { key: "live", label: "关注直播间", hint: "右侧栏显示 B 站直播开播动态" },
+                  { key: "pick", label: "随机看一集", hint: "不知道看哪部时按范围抽一集" },
+                  { key: "feed", label: "看番动态", hint: "右侧栏展示最近集数与手札时间线" },
+                  { key: "lists", label: "个人片单与智能筛选", hint: "底部展示自定义片单与智能标签筛板" }
+                ];
+                const nextVis = Object.assign({}, sectionVis);
+                for (const d of defs) {
+                  const row = toggleRow({
+                    label: d.label,
+                    hint: d.hint,
+                    checked: nextVis[d.key] !== false,
+                    onChange: async (val) => {
+                      nextVis[d.key] = Boolean(val);
+                      if (typeof ctx.onHomeStageSectionsChange === "function") {
+                        await ctx.onHomeStageSectionsChange(nextVis);
+                      }
+                      close();
+                      renderAnimeStage(host, Object.assign({}, ctx, { homeStageSections: nextVis }));
+                    }
+                  });
+                  box.appendChild(row);
+                }
+                if (visibleCount < 4) {
+                  const foot = h("div", { style: { display: "flex", justifyContent: "flex-end", paddingTop: "8px", borderTop: "1px dashed var(--bm7-line)" } }, [
+                    button("全部显示", {
+                      variant: "ghost",
+                      onClick: async () => {
+                        const allOn = { live: true, pick: true, feed: true, lists: true };
+                        if (typeof ctx.onHomeStageSectionsChange === "function") {
+                          await ctx.onHomeStageSectionsChange(allOn);
+                        }
+                        close();
+                        renderAnimeStage(host, Object.assign({}, ctx, { homeStageSections: allOn }));
+                      }
+                    })
+                  ]);
+                  box.appendChild(foot);
+                }
+              },
+              { width: 280, alignRight: true, title: "首屏次级板块显示" }
+            );
+          }
+        }
+      },
+      [icon("layout", 13), h("span", { text: labelText }), icon("chevronDown", 11)]
+    );
+    return btn;
+  };
+
   /* ---------------- 1. 焦点舞台：继续看 · 刚下载 · 当季番 ---------------- */
   const heroArea = h("section.bm7-area-hero");
   grid.appendChild(heroArea);
@@ -1262,7 +1345,10 @@ function renderAnimeStage(host, ctx) {
             h("div.bm7-hero-empty", [
               h("div.bm7-hero-head", { style: { width: "100%" } }, [
                 buildSceneTabs(),
-                curDef.seasonHint ? h("span.bm7-kicker-dim", { text: curDef.seasonHint }) : null
+                h("div.bm7-hero-head-right", [
+                  curDef.seasonHint ? h("span.bm7-kicker-dim", { text: curDef.seasonHint }) : null,
+                  buildLayoutToggleButton()
+                ])
               ]),
               h("h2.bm7-hero-title", { text: curDef.emptyTitle }),
               h("p.bm7-hero-sub", {
@@ -1475,7 +1561,10 @@ function renderAnimeStage(host, ctx) {
       const infoCol = h("div.bm7-hero-info", [
         h("div.bm7-hero-head", [
           buildSceneTabs(),
-          headSubText ? h("span.bm7-kicker-dim", { text: headSubText }) : null
+          h("div.bm7-hero-head-right", [
+            headSubText ? h("span.bm7-kicker-dim", { text: headSubText }) : null,
+            buildLayoutToggleButton()
+          ])
         ]),
         h("h2.bm7-hero-title", { text: item.name, title: item.name }),
         item.japaneseName && item.japaneseName !== item.name
@@ -1637,94 +1726,96 @@ function renderAnimeStage(host, ctx) {
   }
 
   /* ---------------- 3. 随机看一集 ---------------- */
-  const pickPanel = panel("bm7-area-pick", { title: "随机看一集", sub: "在限定范围里抽一部" });
-  grid.appendChild(pickPanel);
-  const notDropped = (it) => it.state !== "抛弃";
-  renderRandomPicker(pickPanel._body, {
-    kind: "anime",
-    items,
-    scope: ctx.pickScope || "queue",
-    onScopeChange: ctx.onPickScopeChange,
-    getCover,
-    getKey,
-    getTitle: (it) => it.name,
-    scopes: [
-      {
-        id: "queue",
-        label: "在看和想看",
-        hint: "在看与想看，本地有片源的更容易抽中",
-        filter: (list) => list.filter((it) => (it.state === "在看" || it.state === "想看") && notDropped(it)),
-        weight: (it) => (getLocal(it) && getLocal(it).nextEpisodeFile ? 3 : 1) * (it.state === "在看" ? 1.4 : 1)
-      },
-      {
-        id: "local",
-        label: "本地有片源",
-        hint: "本地已下载、还没看的下一集",
-        filter: (list) => list.filter((it) => notDropped(it) && getLocal(it) && getLocal(it).nextEpisodeFile)
-      },
-      {
-        id: "rewatch",
-        label: "高分重温",
-        hint: "看完且我的评分 8 分以上，随机重温一集",
-        filter: (list) => list.filter((it) => it.state === "已看" && Number(it.personalScore) >= 8),
-        weight: (it) => Math.max(1, Number(it.personalScore) - 7)
-      },
-      { id: "all", label: "全部", hint: "全部收藏（不含搁置）", filter: (list) => list.filter(notDropped) }
-    ],
-    describe: (it) => {
-      const local = getLocal(it);
-      const info = epInfo(it, local);
-      const rewatch = it.state === "已看";
-      const ep = rewatch ? Math.max(1, Math.ceil(Math.random() * (info.total || info.watched || 12))) : info.next || 1;
-      it.__bm7PickEp = ep;
-      const reasons = [];
-      if (it.state === "在看") reasons.push(`在看 · 已看 ${info.watched}${info.total ? ` / ${info.total}` : ""} 集`);
-      if (it.state === "想看") reasons.push("想看列表里的作品");
-      if (rewatch) reasons.push(`我的评分 ${Number(it.personalScore).toFixed(1)} · 重温一集`);
-      if (local && local.nextEpisodeFile) reasons.push(`本地已有第 ${info.next} 集`);
-      return {
-        headline: rewatch ? `重温第 ${ep} 集` : it.state === "想看" ? "从第 1 集开始" : `下一集是第 ${ep} 集`,
-        reason: reasons.join(" · "),
-        chips: [it.year, it.studio && String(it.studio).split(/[,，、/]/)[0]].filter(Boolean)
-      };
-    },
-    actions: (it) => {
-      const local = getLocal(it);
-      const wm = classifyWatch(it);
-      const bgm = getBgmUrl(it);
-      const hasLocalPlay = Boolean(local && local.nextEpisodeFile && actions.play && it.state !== "已看");
-      const hasStream = wm && wm.kind === "streaming" && wm.url;
-      return [
+  if (showPick) {
+    const pickPanel = panel("bm7-area-pick", { title: "随机看一集", sub: "在限定范围里抽一部" });
+    grid.appendChild(pickPanel);
+    const notDropped = (it) => it.state !== "抛弃";
+    renderRandomPicker(pickPanel._body, {
+      kind: "anime",
+      items,
+      scope: ctx.pickScope || "queue",
+      onScopeChange: ctx.onPickScopeChange,
+      getCover,
+      getKey,
+      getTitle: (it) => it.name,
+      scopes: [
         {
-          label: "播放",
-          icon: "play",
-          variant: "primary",
-          hidden: !hasLocalPlay,
-          onClick: () => actions.play(it, local, it.__bm7PickEp || undefined)
+          id: "queue",
+          label: "在看和想看",
+          hint: "在看与想看，本地有片源的更容易抽中",
+          filter: (list) => list.filter((it) => (it.state === "在看" || it.state === "想看") && notDropped(it)),
+          weight: (it) => (getLocal(it) && getLocal(it).nextEpisodeFile ? 3 : 1) * (it.state === "在看" ? 1.4 : 1)
         },
         {
-          label: wm && wm.siteLabel ? `去${wm.siteLabel}看` : "打开播放页",
-          icon: "play",
-          variant: hasLocalPlay ? "" : "primary",
-          hidden: !hasStream,
-          onClick: () => actions.openWeb && actions.openWeb(it, wm.url)
+          id: "local",
+          label: "本地有片源",
+          hint: "本地已下载、还没看的下一集",
+          filter: (list) => list.filter((it) => notDropped(it) && getLocal(it) && getLocal(it).nextEpisodeFile)
         },
         {
-          label: "打开笔记",
-          icon: "note",
-          variant: !hasLocalPlay && !hasStream ? "primary" : "",
-          onClick: () => actions.openNote && actions.openNote(it)
+          id: "rewatch",
+          label: "高分重温",
+          hint: "看完且我的评分 8 分以上，随机重温一集",
+          filter: (list) => list.filter((it) => it.state === "已看" && Number(it.personalScore) >= 8),
+          weight: (it) => Math.max(1, Number(it.personalScore) - 7)
         },
-        {
-          label: "Bangumi 详情",
-          icon: "link",
-          hidden: !bgm || hasStream,
-          onClick: () => actions.openWeb && actions.openWeb(it, bgm)
-        }
-      ];
-    },
-    emptyText: "这个范围里暂时没有作品。试试「全部」，或先把几部番标记为想看。"
-  });
+        { id: "all", label: "全部", hint: "全部收藏（不含搁置）", filter: (list) => list.filter(notDropped) }
+      ],
+      describe: (it) => {
+        const local = getLocal(it);
+        const info = epInfo(it, local);
+        const rewatch = it.state === "已看";
+        const ep = rewatch ? Math.max(1, Math.ceil(Math.random() * (info.total || info.watched || 12))) : info.next || 1;
+        it.__bm7PickEp = ep;
+        const reasons = [];
+        if (it.state === "在看") reasons.push(`在看 · 已看 ${info.watched}${info.total ? ` / ${info.total}` : ""} 集`);
+        if (it.state === "想看") reasons.push("想看列表里的作品");
+        if (rewatch) reasons.push(`我的评分 ${Number(it.personalScore).toFixed(1)} · 重温一集`);
+        if (local && local.nextEpisodeFile) reasons.push(`本地已有第 ${info.next} 集`);
+        return {
+          headline: rewatch ? `重温第 ${ep} 集` : it.state === "想看" ? "从第 1 集开始" : `下一集是第 ${ep} 集`,
+          reason: reasons.join(" · "),
+          chips: [it.year, it.studio && String(it.studio).split(/[,，、/]/)[0]].filter(Boolean)
+        };
+      },
+      actions: (it) => {
+        const local = getLocal(it);
+        const wm = classifyWatch(it);
+        const bgm = getBgmUrl(it);
+        const hasLocalPlay = Boolean(local && local.nextEpisodeFile && actions.play && it.state !== "已看");
+        const hasStream = wm && wm.kind === "streaming" && wm.url;
+        return [
+          {
+            label: "播放",
+            icon: "play",
+            variant: "primary",
+            hidden: !hasLocalPlay,
+            onClick: () => actions.play(it, local, it.__bm7PickEp || undefined)
+          },
+          {
+            label: wm && wm.siteLabel ? `去${wm.siteLabel}看` : "打开播放页",
+            icon: "play",
+            variant: hasLocalPlay ? "" : "primary",
+            hidden: !hasStream,
+            onClick: () => actions.openWeb && actions.openWeb(it, wm.url)
+          },
+          {
+            label: "打开笔记",
+            icon: "note",
+            variant: !hasLocalPlay && !hasStream ? "primary" : "",
+            onClick: () => actions.openNote && actions.openNote(it)
+          },
+          {
+            label: "Bangumi 详情",
+            icon: "link",
+            hidden: !bgm || hasStream,
+            onClick: () => actions.openWeb && actions.openWeb(it, bgm)
+          }
+        ];
+      },
+      emptyText: "这个范围里暂时没有作品。试试「全部」，或先把几部番标记为想看。"
+    });
+  }
 
   /* ---------------- 4. 看番记录（最近看番 · 在看进度 · 想看清单 · 我的口味，支持逐页/平铺切换） ---------------- */
   const focusItemInHeroOrOpen = (targetItem) => {
@@ -1778,18 +1869,6 @@ function renderAnimeStage(host, ctx) {
   });
 
   /* ---------------- 5. 侧栏：关注直播间 + 看番动态 + 洛琪希物理双平面扒边交互小人 ---------------- */
-  const side = h("aside.bm7-area-side");
-  grid.appendChild(side);
-  if (ctx.live) {
-    const livePanel = panel("bm7-panel-live", { title: "关注直播间" });
-    side.appendChild(livePanel);
-    renderLiveRooms(livePanel._body, ctx.live);
-  }
-  const feedPanel = panel("bm7-panel-feed", { title: "看番动态" });
-  side.appendChild(feedPanel);
-  const feedScroll = h("div.bm7-feed-scroll");
-  feedPanel._body.appendChild(feedScroll);
-
   if (themeRoot && themeRoot._roxyRigCtrl && typeof themeRoot._roxyRigCtrl.destroy === "function") {
     try {
       themeRoot._roxyRigCtrl.destroy();
@@ -1802,27 +1881,45 @@ function renderAnimeStage(host, ctx) {
     } catch (_) {}
     host._roxyRigCtrl = null;
   }
+
+  let feedScroll = null;
   let roxyPanelRigCtrl = null;
-  if (!isMobileEnv() && themeRoot.getAttribute("data-bm7-theme") === "roxy" && appearance.roxyArt !== false) {
-    const topSidePanel = side.firstElementChild;
-    if (topSidePanel) {
-      roxyPanelRigCtrl = mountRoxyPanelRig(topSidePanel, {
-        hatOn: Boolean(appearance.roxyHat),
-        gazeOn: appearance.roxyGaze !== false,
-        motionOn: appearance.motion !== false && appearance.motionLevel !== "off",
-        onToggleHat: (nextHat) => {
-          appearance.roxyHat = Boolean(nextHat);
-          if (typeof ctx.onAppearancePatch === "function") {
-            ctx.onAppearancePatch({ roxyHat: Boolean(nextHat) });
+  if (showSide) {
+    const side = h("aside.bm7-area-side");
+    grid.appendChild(side);
+    if (showLive) {
+      const livePanel = panel("bm7-panel-live", { title: "关注直播间" });
+      side.appendChild(livePanel);
+      renderLiveRooms(livePanel._body, ctx.live);
+    }
+    if (showFeed) {
+      const feedPanel = panel("bm7-panel-feed", { title: "看番动态" });
+      side.appendChild(feedPanel);
+      feedScroll = h("div.bm7-feed-scroll");
+      feedPanel._body.appendChild(feedScroll);
+    }
+    if (!isMobileEnv() && themeRoot.getAttribute("data-bm7-theme") === "roxy" && appearance.roxyArt !== false) {
+      const topSidePanel = side.firstElementChild;
+      if (topSidePanel) {
+        roxyPanelRigCtrl = mountRoxyPanelRig(topSidePanel, {
+          hatOn: Boolean(appearance.roxyHat),
+          gazeOn: appearance.roxyGaze !== false,
+          motionOn: appearance.motion !== false && appearance.motionLevel !== "off",
+          onToggleHat: (nextHat) => {
+            appearance.roxyHat = Boolean(nextHat);
+            if (typeof ctx.onAppearancePatch === "function") {
+              ctx.onAppearancePatch({ roxyHat: Boolean(nextHat) });
+            }
           }
-        }
-      });
-      themeRoot._roxyRigCtrl = roxyPanelRigCtrl;
-      host._roxyRigCtrl = roxyPanelRigCtrl;
+        });
+        themeRoot._roxyRigCtrl = roxyPanelRigCtrl;
+        host._roxyRigCtrl = roxyPanelRigCtrl;
+      }
     }
   }
 
   const paintFeedTimeline = () => {
+    if (!feedScroll) return;
     renderFeed(feedScroll, events, {
       kind: "anime",
       limit: 40,
@@ -1835,7 +1932,7 @@ function renderAnimeStage(host, ctx) {
   paintFeedTimeline();
 
   /* ---------------- 6. 个人片单与智能筛选 ---------------- */
-  if (ctx.lists) {
+  if (showLists) {
     const listsArea = h("div.bm7-area-lists");
     grid.appendChild(listsArea);
     renderLists(listsArea, ctx.lists);

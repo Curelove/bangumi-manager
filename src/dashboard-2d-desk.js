@@ -921,7 +921,14 @@ function renderNewUserStarterDesk(plugin, hostMount, helpers = {}) {
     text: "当前笔记库中还没有收录动画笔记。无需复杂设置，任选下方最顺手的一种方式即可立起第一份典藏："
   });
 
-  const grid = box.createDiv("curator-starter-grid");
+  const showDesktopLocalCard =
+    !isMobileEnv() &&
+    isDesktopNodeAvailable() &&
+    typeof plugin?.openLocalMediaLinkerModal === "function";
+
+  const grid = box.createDiv(
+    `curator-starter-grid ${showDesktopLocalCard ? "is-four-cards" : ""}`.trim()
+  );
 
   // 路径 1：在线搜索单部喜欢的番剧立即建档
   const cardSearch = grid.createDiv("curator-starter-card");
@@ -1064,6 +1071,34 @@ function renderNewUserStarterDesk(plugin, hostMount, helpers = {}) {
       }
     }
   };
+
+  // 路径 4（仅桌面端）：硬盘囤番批量扫描识别建档
+  if (showDesktopLocalCard) {
+    const cardLocal = grid.createDiv("curator-starter-card is-local-scan-card");
+    cardLocal.dataset.starterCard = "local-scan-batch";
+    cardLocal.createDiv({ cls: "curator-starter-step", text: "方式四 · 硬盘成库" });
+    cardLocal.createEl("h3", {
+      cls: "curator-starter-card-title",
+      text: "扫描本地番剧目录批量建档"
+    });
+    cardLocal.createDiv({
+      cls: "curator-starter-card-desc",
+      text: "如果硬盘里已经存好一批番剧文件夹，可直接原地扫描并匹配 Bangumi 条目批量生成笔记；全程不移动、不重命名原视频。"
+    });
+    const localActions = cardLocal.createDiv("curator-starter-sample-actions");
+    const scanLocalBtn = localActions.createEl("button", {
+      cls: "curator-top-btn mod-cta"
+    });
+    v07Core.setBtnIconLabel(scanLocalBtn, "folder", "扫描本地番剧目录");
+    scanLocalBtn.dataset.starterAction = "scan-local-batch";
+    scanLocalBtn.onclick = async (e) => {
+      e.preventDefault();
+      await plugin.openLocalMediaLinkerModal(null, {
+        initialTab: "scan",
+        autoPickDirIfEmpty: true
+      });
+    };
+  }
 }
 
 /**
@@ -6153,6 +6188,106 @@ async function renderCuratorDesk(plugin, container, options = {}, helpers = {}) 
     };
   }
 
+  // v0.9.9 温和的「新版亮点纸签」：仅在已有真实动画馆藏且未读过 0.9.9 时在顶栏下方轻柔展示一次
+  const WHATS_NEW_VERSION = "0.9.9";
+  const realAnimeList = items.filter((it) => it && !it.isSamplePreviewItem);
+  if (
+    !isZeroAnimeOnboarding &&
+    !isSampleMode &&
+    realAnimeList.length > 0 &&
+    String(plugin?.settings?.lastSeenWhatsNewVersion || "") !== WHATS_NEW_VERSION
+  ) {
+    const wnCard = container.createDiv("bm9-whatsnew-card");
+    wnCard.dataset.ui = "whats-new-card";
+    wnCard.dataset.whatsNewVersion = WHATS_NEW_VERSION;
+
+    const dismissWhatsNew = async () => {
+      if (plugin && plugin.settings) {
+        plugin.settings.lastSeenWhatsNewVersion = WHATS_NEW_VERSION;
+        await plugin.saveSettings?.().catch(() => {});
+      }
+      wnCard.remove();
+    };
+
+    const wnHead = wnCard.createDiv("bm9-whatsnew-head");
+    const wnTitleWrap = wnHead.createDiv("bm9-whatsnew-title-wrap");
+    const badge = wnTitleWrap.createSpan({ cls: "bm9-whatsnew-badge" });
+    v07Core.setBtnIconLabel(badge, "sparkles", `v${WHATS_NEW_VERSION}`, 12);
+    wnTitleWrap.createEl("h3", {
+      cls: "bm9-whatsnew-title",
+      text: "新版亮点 · 追番下载与本地建库更顺手了"
+    });
+    const closeBtn = wnHead.createEl("button", {
+      cls: "bm9-whatsnew-close",
+      attr: { type: "button", title: "知道了，关闭此提示", "aria-label": "关闭新版亮点提示" }
+    });
+    closeBtn.dataset.whatsNewAction = "dismiss-x";
+    closeBtn.appendChild(v07Core.icon("close", 14));
+    closeBtn.onclick = dismissWhatsNew;
+
+    const wnList = wnCard.createEl("ul", { cls: "bm9-whatsnew-list" });
+    const highlights = [
+      {
+        title: "下载片源点映单",
+        desc: "默认进清爽快速模式，按实有片源动态快筛，右上角可无损切回专业模式。"
+      },
+      {
+        title: "多下载器与单番覆写",
+        desc: "新增 qB WebUI 与 Motrix / Aria2 直连落盘，也支持比特彗星、迅雷与网盘磁力复制。"
+      },
+      {
+        title: "本地囤番批量建档",
+        desc: "扫描未建档番剧目录并预览核对 Bangumi 条目，一键建笔记原地绑定、不移动原视频。"
+      }
+    ];
+    for (const hl of highlights) {
+      const li = wnList.createEl("li", { cls: "bm9-whatsnew-item" });
+      li.createSpan({ cls: "bm9-whatsnew-dot" });
+      const tx = li.createSpan();
+      tx.createEl("strong", { text: `${hl.title}：` });
+      tx.appendText(hl.desc);
+    }
+
+    const wnActs = wnCard.createDiv("bm9-whatsnew-actions");
+    const tryDlBtn = wnActs.createEl("button", {
+      cls: "bm7-btn is-primary",
+      attr: { type: "button" }
+    });
+    v07Core.setBtnIconLabel(tryDlBtn, "download", "去试试快速下载", 13);
+    tryDlBtn.dataset.whatsNewAction = "try-quick-download";
+    tryDlBtn.onclick = () => {
+      const targetAnime =
+        realAnimeList.find((it) => it.state === "在看") || realAnimeList[0];
+      if (targetAnime && animeDownloadService && typeof animeDownloadService.openAnimeDownloadModal === "function") {
+        animeDownloadService.openAnimeDownloadModal(plugin, targetAnime, () => {
+          if (container._deskRuntime && typeof container._deskRuntime.refreshV07Stage === "function") {
+            container._deskRuntime.refreshV07Stage();
+          }
+        });
+      }
+    };
+
+    if (!isMobileTopbar && isDesktopNodeAvailable() && typeof plugin?.openLocalMediaLinkerModal === "function") {
+      const tryLocalBtn = wnActs.createEl("button", {
+        cls: "bm7-btn",
+        attr: { type: "button" }
+      });
+      v07Core.setBtnIconLabel(tryLocalBtn, "folder", "本地批量建档", 13);
+      tryLocalBtn.dataset.whatsNewAction = "try-local-batch";
+      tryLocalBtn.onclick = async () => {
+        await plugin.openLocalMediaLinkerModal(null, { initialTab: "scan" });
+      };
+    }
+
+    const okBtn = wnActs.createEl("button", {
+      cls: "bm7-btn is-ghost",
+      attr: { type: "button" },
+      text: "知道了"
+    });
+    okBtn.dataset.whatsNewAction = "dismiss";
+    okBtn.onclick = dismissWhatsNew;
+  }
+
   // ==================== 2. 统一案头编目主工作台 (.curator-unified-workspace) + 展柜 + 年鉴 ====================
   const watchingCount = Number(metrics.stateCounts["在看"]) || 0;
   const localUpdatedCount = computeLocalUpdatedItems(items, { plugin }).length;
@@ -8239,8 +8374,10 @@ function getCuratorDeskStyles() {
     ".curator-starter-title{margin:0;font-size:20px;font-weight:800;color:var(--text-normal);}",
     ".curator-starter-sub{font-size:13px;color:var(--text-muted);line-height:1.55;}",
     ".curator-starter-grid{display:grid;grid-template-columns:repeat(3, minmax(0, 1fr));gap:14px;align-items:stretch;}",
+    ".curator-starter-grid.is-four-cards{grid-template-columns:repeat(2, minmax(0, 1fr));}",
     "@container curator-desk (max-width: 960px){.curator-starter-grid{grid-template-columns:1fr;}}",
-    "@media (max-width: 1020px){.curator-starter-grid{grid-template-columns:1fr;}}",
+    "@media (max-width: 1020px){.curator-starter-grid:not(.is-four-cards){grid-template-columns:1fr;}}",
+    "@media (max-width: 780px){.curator-starter-grid.is-four-cards{grid-template-columns:1fr;}}",
     /* 多维评分与改编类型分布 —— 暖金矿物色阶（告别刺眼默认主题紫） */
     ".curator-unified-dist-list .bangumi-type-track{height:9px !important;border-radius:999px !important;background:color-mix(in srgb, #8f683d 12%, var(--background-modifier-border)) !important;overflow:hidden;box-shadow:inset 0 1px 2px rgba(34,24,14,0.08);}",
     ".curator-unified-dist-list .bangumi-type-bar{height:100% !important;border-radius:999px !important;background:linear-gradient(90deg, #8f683d, #c89b62) !important;transition:width 360ms cubic-bezier(0.22,1,0.36,1);}",
@@ -8266,7 +8403,7 @@ function getCuratorDeskStyles() {
     ".curator-starter-chip-label{font-size:11.5px;color:var(--text-muted);}",
     ".curator-starter-chip{cursor:pointer;padding:2px 9px;border-radius:999px;font-size:11.5px;border:1px solid var(--background-modifier-border);background:var(--background-secondary);color:var(--text-normal);transition:all .15s ease;}",
     ".curator-starter-chip:hover{border-color:#8f683d;color:#8f683d;background:color-mix(in srgb, #f7df9c 18%, var(--background-secondary));}",
-    ".curator-starter-sample-actions{display:flex;flex-wrap:wrap;gap:8px;}",
+    ".curator-starter-sample-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:auto;padding-top:4px;}",
     reviewStudioService.getReviewStudioStyles(),
     roxyMascotService.getRoxy2DMascotStyles(),
     multiHallArchiveService.getMultiHallStyles(),

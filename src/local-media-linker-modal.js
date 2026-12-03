@@ -20,6 +20,9 @@ const noteUtils = require("./note-utils.js");
 const v07Core = require("./v07-core.js");
 const { normalizeAppearance } = require("./v07-themes.js");
 const indexSvc = require("./local-media-index-service.js");
+const bangumiApi = require("./bangumi-api.js");
+const noteManager = require("./note-manager.js");
+const { setSamplePreviewActive } = require("./onboarding-sample-service.js");
 const { THEATER_CSS, LocalMediaLinkerTheater } = require("./local-media-linker-theater.js");
 
 let obsidianMod = null;
@@ -1340,6 +1343,248 @@ const LOCAL_MEDIA_LINKER_CSS = String.raw`
   color:var(--bm7-ok, #2f9e6e);
 }
 
+/* v0.9.9 未建档目录「批量识别并新建动画笔记」三态入藏队列面板 */
+.bm-lk-batch-panel{
+  display:flex;
+  flex-direction:column;
+  gap:12px;
+  min-height:0;
+  flex:1 1 auto;
+}
+.bm-lk-batch-head{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+  flex-wrap:wrap;
+  padding:12px 14px;
+  border-radius:12px;
+  border:1px solid color-mix(in srgb, var(--bm7-accent, var(--interactive-accent)) 30%, var(--bm7-line, var(--background-modifier-border)));
+  background:color-mix(in srgb, var(--bm7-accent, var(--interactive-accent)) 6%, var(--bm7-surface, var(--background-primary)));
+}
+.bm-lk-batch-title-wrap{
+  display:flex;
+  flex-direction:column;
+  gap:3px;
+  min-width:0;
+  flex:1 1 260px;
+}
+.bm-lk-batch-title{
+  font-size:14.5px;
+  font-weight:750;
+  color:var(--bm7-ink, var(--text-normal));
+  display:flex;
+  align-items:center;
+  gap:7px;
+}
+.bm-lk-batch-sub{
+  font-size:12px;
+  color:var(--bm7-ink-2, var(--text-muted));
+  line-height:1.45;
+}
+.bm-lk-batch-controls{
+  display:flex;
+  align-items:center;
+  gap:8px;
+  flex-wrap:wrap;
+}
+.bm-lk-batch-select{
+  height:30px;
+  padding:0 9px;
+  border-radius:8px;
+  border:1px solid var(--bm7-line, var(--background-modifier-border));
+  background:var(--bm7-surface, var(--background-primary));
+  color:var(--bm7-ink, var(--text-normal));
+  font-size:12px;
+}
+.bm-lk-batch-progress-box{
+  display:flex;
+  flex-direction:column;
+  gap:10px;
+  padding:22px 18px;
+  border-radius:12px;
+  border:1px solid var(--bm7-line, var(--background-modifier-border));
+  background:var(--bm7-surface, var(--background-primary));
+}
+.bm-lk-batch-bar{
+  width:100%;
+  height:7px;
+  border-radius:999px;
+  background:color-mix(in srgb, var(--bm7-ink, var(--text-normal)) 10%, transparent);
+  overflow:hidden;
+}
+.bm-lk-batch-bar-fill{
+  height:100%;
+  border-radius:inherit;
+  background:var(--bm7-accent, var(--interactive-accent));
+  transition:width .24s ease;
+}
+.bm-lk-batch-list{
+  display:flex;
+  flex-direction:column;
+  gap:9px;
+  overflow-y:auto;
+  min-height:0;
+  flex:1 1 auto;
+  padding-right:3px;
+}
+.bm-lk-batch-row{
+  display:grid;
+  grid-template-columns:minmax(220px, 0.95fr) auto minmax(280px, 1.4fr);
+  align-items:start;
+  gap:10px;
+  padding:10px 12px;
+  border-radius:11px;
+  border:1px solid var(--bm7-line, var(--background-modifier-border));
+  background:var(--bm7-surface, var(--background-primary));
+  min-width:0;
+}
+.bm-lk-batch-row.is-unchecked{
+  opacity:0.56;
+}
+.bm-lk-batch-src{
+  display:flex;
+  align-items:flex-start;
+  gap:8px;
+  min-width:0;
+}
+.bm-lk-batch-arrow{
+  padding-top:8px;
+  color:var(--bm7-ink-3, var(--text-faint));
+}
+.bm-lk-batch-cand{
+  display:flex;
+  flex-direction:column;
+  gap:7px;
+  min-width:0;
+}
+.bm-lk-batch-cand-main{
+  display:flex;
+  align-items:flex-start;
+  gap:9px;
+  min-width:0;
+}
+.bm-lk-batch-cover{
+  width:42px;
+  height:58px;
+  border-radius:6px;
+  overflow:hidden;
+  flex-shrink:0;
+  background:var(--bm7-surface-2, var(--background-secondary));
+  border:1px solid var(--bm7-line, var(--background-modifier-border));
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  color:var(--bm7-ink-3, var(--text-faint));
+}
+.bm-lk-batch-cover img{
+  width:100%;
+  height:100%;
+  object-fit:cover;
+  display:block;
+}
+.bm-lk-batch-cand-meta{
+  display:flex;
+  flex-direction:column;
+  gap:3px;
+  min-width:0;
+  flex:1 1 auto;
+}
+.bm-lk-batch-cand-title{
+  font-size:13px;
+  font-weight:700;
+  color:var(--bm7-ink, var(--text-normal));
+  line-height:1.35;
+  word-break:break-word;
+}
+.bm-lk-batch-cand-desc{
+  font-size:12px;
+  color:var(--bm7-ink-2, var(--text-muted));
+  line-height:1.4;
+  word-break:break-word;
+}
+.bm-lk-batch-tools{
+  display:flex;
+  align-items:center;
+  gap:6px;
+  flex-wrap:wrap;
+  min-width:0;
+}
+.bm-lk-batch-search-inp{
+  flex:1 1 150px;
+  min-width:0;
+  height:30px;
+  padding:0 10px;
+  border-radius:7px;
+  border:1px solid var(--bm7-line, var(--background-modifier-border)) !important;
+  background:var(--bm7-surface, var(--background-primary)) !important;
+  color:var(--bm7-ink, var(--text-normal)) !important;
+  font-size:12px;
+  box-shadow:none !important;
+}
+.bm-lk-batch-search-inp::placeholder{
+  color:var(--bm7-ink-3, var(--text-faint)) !important;
+}
+.bm-lk-batch-search-inp:focus{
+  border-color:var(--bm7-accent, var(--interactive-accent)) !important;
+  outline:none !important;
+}
+.bm-lk-batch-inline-label{
+  font-size:11.5px;
+  font-weight:650;
+  color:var(--bm7-ink-2, var(--text-muted));
+  flex-shrink:0;
+}
+.bm-lk-batch-foot-note{
+  margin-top:4px;
+  padding:10px 14px 12px;
+  border-top:1px dashed var(--bm7-line, var(--background-modifier-border));
+  font-size:12px;
+  color:var(--bm7-ink-3, var(--text-faint));
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  flex-wrap:wrap;
+  flex-shrink:0;
+}
+.bm-lk-batch-custom-badge{
+  display:inline-flex;
+  align-items:center;
+  gap:4px;
+  padding:2px 8px;
+  border-radius:999px;
+  font-size:11.5px;
+  font-weight:650;
+  background:color-mix(in srgb, var(--bm7-gold, #c6922a) 16%, transparent);
+  color:var(--bm7-gold, #c6922a);
+}
+.bm-lk-batch-done-list{
+  display:flex;
+  flex-direction:column;
+  gap:6px;
+}
+.bm-lk-batch-done-item{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+  flex-wrap:wrap;
+  padding:8px 11px;
+  border-radius:9px;
+  border:1px solid var(--bm7-line, var(--background-modifier-border));
+  background:var(--bm7-surface, var(--background-primary));
+}
+@media (max-width: 820px){
+  .bm-lk-batch-row{
+    grid-template-columns:minmax(0, 1fr);
+    gap:8px;
+  }
+  .bm-lk-batch-arrow{
+    display:none;
+  }
+}
+
 /* 飞入暂存区的幽灵动效 */
 .bm-lk-fly-ghost{
   position:fixed;
@@ -1516,28 +1761,43 @@ function createLinkerModalClass() {
       this.scanResults = null;
       this.scanCheckedIds = new Set();
       this.scanCustomTargetById = new Map();
+      this.unmatchedCheckedIds = new Set();
+      this.batchArchiveState = null;
     }
 
     onOpen() {
       indexSvc.invalidateLocalMediaCache(this.plugin);
 
       const ownerDoc = this.modalEl?.ownerDocument || document;
-      if (ownerDoc !== document && ownerDoc.head) {
-        const injectStyleId = "bm-linker-popout-style";
-        if (!ownerDoc.getElementById(injectStyleId)) {
-          const st = ownerDoc.createElement("style");
-          st.id = injectStyleId;
-          const mainStyle = document.getElementById("bangumi-score-dashboard-style");
-          st.textContent = [mainStyle ? mainStyle.textContent : "", LOCAL_MEDIA_LINKER_CSS].filter(Boolean).join("\n");
-          ownerDoc.head.appendChild(st);
+      if (ownerDoc && ownerDoc.head) {
+        if (!ownerDoc.getElementById("bangumi-score-dashboard-style") && !ownerDoc.getElementById("bm7-base-tokens-modal")) {
+          try {
+            const baseCss = require("./v07-styles-base.js");
+            if (typeof baseCss === "string" && baseCss) {
+              const bSt = ownerDoc.createElement("style");
+              bSt.id = "bm7-base-tokens-modal";
+              bSt.textContent = baseCss;
+              ownerDoc.head.appendChild(bSt);
+            }
+          } catch (_) {}
+        }
+        if (ownerDoc !== document) {
+          const injectStyleId = "bm-linker-popout-style";
+          if (!ownerDoc.getElementById(injectStyleId)) {
+            const st = ownerDoc.createElement("style");
+            st.id = injectStyleId;
+            const mainStyle = document.getElementById("bangumi-score-dashboard-style");
+            st.textContent = [mainStyle ? mainStyle.textContent : "", LOCAL_MEDIA_LINKER_CSS].filter(Boolean).join("\n");
+            ownerDoc.head.appendChild(st);
+          }
         }
       }
 
       const appearance = normalizeAppearance(this.plugin?.settings?.archiveAppearance);
       const domRoot = ownerDoc.querySelector(".bm7-root") || document.querySelector(".bm7-root");
-      const activeTheme = (domRoot && domRoot.getAttribute("data-bm7-theme")) || appearance.theme || "follow";
-      const activeMotion = (domRoot && domRoot.getAttribute("data-bm7-motion")) || (appearance.motion ? "on" : "off");
-      const activeTier = (domRoot && domRoot.getAttribute("data-bm7-motion-tier")) || appearance.motionLevel || (activeMotion === "off" ? "off" : "full");
+      const activeTheme = appearance.theme || (domRoot && domRoot.getAttribute("data-bm7-theme")) || "follow";
+      const activeMotion = (appearance.motion ? "on" : "off") || (domRoot && domRoot.getAttribute("data-bm7-motion")) || "off";
+      const activeTier = appearance.motionLevel || (domRoot && domRoot.getAttribute("data-bm7-motion-tier")) || (activeMotion === "off" ? "off" : "full");
 
       this.modalEl.classList.add("bm-linker-modal-container", "bm7-root");
       this.modalEl.setAttribute("data-bm7-theme", activeTheme);
@@ -3957,6 +4217,12 @@ function createLinkerModalClass() {
       if (!this.bodyEl) return;
       v07Core.clear(this.bodyEl);
       const scanView = this.bodyEl.createDiv("bm-lk-scan-view");
+
+      if (this.batchArchiveState) {
+        this.renderBatchArchiveQueue(scanView);
+        return;
+      }
+
       const top = scanView.createDiv("bm-lk-scan-top");
 
       const dirsRow = top.createDiv("bm-lk-scan-dirs");
@@ -4026,6 +4292,7 @@ function createLinkerModalClass() {
         this.scanCheckedIds = new Set(
           (res.high || []).filter((r) => !r.alreadyLinked).map((r) => r.id)
         );
+        this.unmatchedCheckedIds = new Set((res.unmatched || []).map((u) => u.id));
         this.scanProgressText = `扫描完成（共检查 ${res.scannedDirs} 个文件夹）`;
         this.renderScanView();
       };
@@ -4154,11 +4421,42 @@ function createLinkerModalClass() {
 
       if (unmatched.length > 0) {
         const unGrp = resultsEl.createDiv("bm-lk-scan-group");
+        unGrp.dataset.lkGroup = "unmatched";
         const uHead = unGrp.createDiv("bm-lk-scan-group-head");
-        uHead.createSpan({ text: `未能自动识别 (${unmatched.length})` });
-        const sendAllBtn = uHead.createEl("button", {
+        const checkedUnmatchedCount = unmatched.filter((u) => this.unmatchedCheckedIds.has(u.id)).length;
+        uHead.createSpan({ text: `未建档 / 未能自动识别 (${unmatched.length})` });
+
+        const uActs = uHead.createDiv("bm-lk-pane-tools");
+        const toggleAllUnBtn = uActs.createEl("button", {
+          cls: "bm-lk-btn is-sm is-ghost",
+          text: checkedUnmatchedCount === unmatched.length ? "取消全选" : "全选本组"
+        });
+        toggleAllUnBtn.onclick = () => {
+          if (checkedUnmatchedCount === unmatched.length) {
+            this.unmatchedCheckedIds.clear();
+          } else {
+            for (const u of unmatched) this.unmatchedCheckedIds.add(u.id);
+          }
+          this.renderScanView();
+        };
+
+        const batchArchiveBtn = uActs.createEl("button", {
           cls: "bm-lk-btn is-sm is-primary",
-          text: "全部放入暂存区并去整理"
+          text: `批量识别并新建动画笔记 (${checkedUnmatchedCount})`
+        });
+        batchArchiveBtn.dataset.lkAction = "batch-archive-start";
+        batchArchiveBtn.disabled = checkedUnmatchedCount === 0;
+        batchArchiveBtn.title = "清洗目录名并联网匹配 Bangumi 条目，核对预览后一键批量建档并原地绑定（绝不移动原视频）";
+        batchArchiveBtn.onclick = () => {
+          const picked = unmatched.filter((u) => this.unmatchedCheckedIds.has(u.id));
+          if (picked.length > 0) {
+            this.startBatchArchiveRecognition(picked);
+          }
+        };
+
+        const sendAllBtn = uActs.createEl("button", {
+          cls: "bm-lk-btn is-sm",
+          text: "全部放入暂存区"
         });
         sendAllBtn.onclick = async () => {
           await indexSvc.addItemsToStagingPool(this.plugin, unmatched.map((u) => u.path));
@@ -4166,13 +4464,26 @@ function createLinkerModalClass() {
           this.activeTab = "workbench";
           this.renderAll();
         };
-        for (const u of unmatched.slice(0, 30)) {
+
+        for (const u of unmatched.slice(0, 40)) {
           const rEl = unGrp.createDiv("bm-lk-scan-row");
           const left = rEl.createDiv("bm-lk-scan-left");
+          const cb = left.createEl("input", { type: "checkbox" });
+          cb.checked = this.unmatchedCheckedIds.has(u.id);
+          cb.onchange = () => {
+            if (cb.checked) this.unmatchedCheckedIds.add(u.id);
+            else this.unmatchedCheckedIds.delete(u.id);
+            const curCnt = unmatched.filter((x) => this.unmatchedCheckedIds.has(x.id)).length;
+            batchArchiveBtn.disabled = curCnt === 0;
+            batchArchiveBtn.textContent = `批量识别并新建动画笔记 (${curCnt})`;
+          };
           left.appendChild(v07Core.icon(u.kind === "folder" ? "folder" : "film", 14));
           const lMain = left.createDiv("bm-lk-file-main");
-          lMain.createDiv({ cls: "bm-lk-file-name", text: u.name });
-          lMain.createDiv({ cls: "bm-lk-file-sub", text: u.path });
+          lMain.createDiv({ cls: "bm-lk-file-name", text: u.name, title: u.path });
+          lMain.createDiv({
+            cls: "bm-lk-file-sub",
+            text: u.kind === "folder" ? `${u.videoCount || 1} 个视频 · ${u.path}` : `${formatBytesText(u.size)} · ${u.path}`
+          });
           const addOneBtn = rEl.createEl("button", {
             cls: "bm-lk-btn is-sm",
             text: "+ 放入暂存区"
@@ -4183,10 +4494,10 @@ function createLinkerModalClass() {
             addOneBtn.textContent = "已放入";
           };
         }
-        if (unmatched.length > 30) {
+        if (unmatched.length > 40) {
           unGrp.createDiv({
             attr: { style: "font-size:12px;color:var(--bm7-ink-3);" },
-            text: `还有 ${unmatched.length - 30} 项未展开，可直接点击上方「全部放入暂存区并去整理」。`
+            text: `列表展示前 40 项，勾选全选将包含全部 ${unmatched.length} 项参与批量识别建档。`
           });
         }
       }
@@ -4244,7 +4555,645 @@ function createLinkerModalClass() {
         this.scanApplyBtnEl.textContent = `关联已选中的 ${n} 项（不移动原文件）`;
       }
     }
+
+    /* ============================== 未建档目录 · 三态批量识别建档队列 ============================== */
+
+    async startBatchArchiveRecognition(selectedRows) {
+      const rows = (Array.isArray(selectedRows) ? selectedRows : []).filter(Boolean);
+      if (rows.length === 0) return;
+
+      const entries = rows.map((u) => {
+        const cleaned = indexSvc.extractCleanAnimeQueryFromFolderName(u.name);
+        return {
+          id: u.id,
+          source: u,
+          cleaned,
+          queryText: cleaned.query || u.name,
+          checked: true,
+          mode: "bangumi", // bangumi | custom
+          candidates: [],
+          selectedIndex: 0,
+          customTitle: cleaned.query || u.name,
+          customEpisodes: Math.max(0, Number(u.videoCount) || 0),
+          watchState: "", // "" 表示跟随批量默认
+          lookupError: "",
+          reSearching: false
+        };
+      });
+
+      const state = {
+        phase: "recognizing", // recognizing | preview | creating | done
+        entries,
+        defaultWatchState: "想看",
+        progressDone: 0,
+        progressTotal: entries.length,
+        currentLabel: entries[0]?.queryText || "",
+        abortFlag: { aborted: false },
+        createdSummary: []
+      };
+      this.batchArchiveState = state;
+      this.renderScanView();
+
+      let cursor = 0;
+      const concurrency = 2;
+      const runOne = async (entry) => {
+        const queries = [entry.cleaned.query, entry.cleaned.baseTitle, ...(entry.cleaned.altQueries || [])]
+          .map((q) => String(q || "").trim())
+          .filter((q, idx, arr) => q && arr.indexOf(q) === idx);
+        let hits = [];
+        for (const q of queries.slice(0, 3)) {
+          if (state.abortFlag.aborted) break;
+          try {
+            const res = await bangumiApi.searchBangumi(q);
+            if (Array.isArray(res) && res.length > 0) {
+              hits = res.slice(0, 6);
+              break;
+            }
+          } catch (err) {
+            entry.lookupError = err?.message || "联网查询失败";
+          }
+        }
+        entry.candidates = hits;
+        entry.selectedIndex = 0;
+        if (hits.length === 0) {
+          entry.mode = "custom";
+        }
+      };
+
+      const worker = async () => {
+        while (cursor < entries.length && !state.abortFlag.aborted) {
+          const entry = entries[cursor++];
+          state.currentLabel = entry.queryText || entry.source.name;
+          if (this.batchProgTextEl) {
+            this.batchProgTextEl.textContent = `正在识别 (${state.progressDone}/${state.progressTotal})：${state.currentLabel}`;
+          }
+          await runOne(entry);
+          state.progressDone++;
+          if (this.batchProgFillEl) {
+            const pct = Math.min(100, Math.round((state.progressDone / Math.max(1, state.progressTotal)) * 100));
+            this.batchProgFillEl.style.width = `${pct}%`;
+          }
+          if (this.batchProgTextEl) {
+            this.batchProgTextEl.textContent = `已识别 ${state.progressDone} / ${state.progressTotal} 项…`;
+          }
+          if (!state.abortFlag.aborted && cursor < entries.length) {
+            await new Promise((r) => setTimeout(r, 140));
+          }
+        }
+      };
+
+      await Promise.all(Array.from({ length: Math.min(concurrency, entries.length) }, () => worker()));
+      if (!this.modalEl || !this.modalEl.isConnected || this.batchArchiveState !== state) return;
+      state.phase = "preview";
+      this.renderScanView();
+    }
+
+    async reSearchBatchEntry(entry, rawInput) {
+      const q = String(rawInput || "").trim();
+      if (!q || !entry) return;
+      entry.reSearching = true;
+      entry.lookupError = "";
+      entry.queryText = q;
+      this.renderScanView();
+
+      try {
+        const directIdMatch = q.match(/^(?:https?:\/\/(?:bgm\.tv|bangumi\.tv|chii\.in)\/subject\/)?(\d{1,8})\/?$/i);
+        if (directIdMatch && directIdMatch[1]) {
+          const subjectUrl = `https://bgm.tv/subject/${directIdMatch[1]}`;
+          const detail = await bangumiApi.getAnimeDetail(subjectUrl);
+          if (detail && (detail.CN || detail.JP)) {
+            entry.candidates = [
+              {
+                title: detail.CN || detail.JP || `Subject ${directIdMatch[1]}`,
+                description: [detail.JP && detail.JP !== detail.CN ? detail.JP : "", detail.date ? `${detail.date} 开播` : "", detail.rating ? `BGM ${detail.rating}` : ""]
+                  .filter(Boolean)
+                  .join(" / "),
+                url: subjectUrl,
+                _prefetchedDetail: detail
+              }
+            ];
+            entry.selectedIndex = 0;
+            entry.mode = "bangumi";
+          } else {
+            entry.lookupError = `未找到编号为 ${directIdMatch[1]} 的 Bangumi 动画条目`;
+          }
+        } else {
+          const hits = await bangumiApi.searchBangumi(q);
+          if (Array.isArray(hits) && hits.length > 0) {
+            entry.candidates = hits.slice(0, 6);
+            entry.selectedIndex = 0;
+            entry.mode = "bangumi";
+          } else {
+            entry.lookupError = `未搜到「${q}」，可换词或切换为自定义建档`;
+          }
+        }
+      } catch (err) {
+        entry.lookupError = err?.message || "查询失败，请重试";
+      } finally {
+        entry.reSearching = false;
+        if (this.modalEl && this.modalEl.isConnected) this.renderScanView();
+      }
+    }
+
+    async commitBatchArchiveCreation() {
+      const state = this.batchArchiveState;
+      if (!state || state.phase !== "preview") return;
+      const targets = state.entries.filter((e) => e.checked);
+      if (targets.length === 0) return;
+
+      state.phase = "creating";
+      state.progressDone = 0;
+      state.progressTotal = targets.length;
+      state.createdSummary = [];
+      state.currentLabel = "";
+      this.renderScanView();
+
+      const app = this.plugin.app;
+      const settings = this.plugin.settings;
+      const scoreOptions =
+        typeof this.plugin.getScoreDisplayOptions === "function" ? this.plugin.getScoreDisplayOptions() : {};
+      const todayStr = (() => {
+        const d = new Date();
+        return `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}`;
+      })();
+
+      for (const entry of targets) {
+        const watchState = entry.watchState || state.defaultWatchState || "想看";
+        const src = entry.source;
+        const label =
+          entry.mode === "bangumi" && entry.candidates[entry.selectedIndex]
+            ? entry.candidates[entry.selectedIndex].title
+            : entry.customTitle || src.name;
+        state.currentLabel = label;
+        if (this.batchProgTextEl) {
+          this.batchProgTextEl.textContent = `正在建档并原地绑定 (${state.progressDone + 1}/${state.progressTotal})：《${label}》…`;
+        }
+
+        try {
+          let noteInfo = null;
+          let subjectId = "";
+
+          if (entry.mode === "bangumi" && entry.candidates[entry.selectedIndex]) {
+            const cand = entry.candidates[entry.selectedIndex];
+            subjectId = bangumiApi.getSubjectId(cand.url) || "";
+            const detail = cand._prefetchedDetail || (await bangumiApi.getAnimeDetail(cand.url));
+            let localCover = "";
+            if (subjectId && (detail?.cover || detail?.image)) {
+              try {
+                localCover = await noteManager.saveCoverLocally(
+                  app,
+                  settings.coverFolder,
+                  subjectId,
+                  detail.cover || detail.image || "",
+                  detail.image || ""
+                );
+              } catch (_) {
+                localCover = detail.cover || detail.image || "";
+              }
+            }
+            const seasonInfo = noteManager.getSeasonInfo(detail?.date || "");
+            noteInfo = Object.assign({}, detail, {
+              CN: detail?.CN || cand.title || entry.customTitle || src.name,
+              JP: detail?.JP || "",
+              url: cand.url,
+              netaba: bangumiApi.getNetabaUrl(cand.url),
+              cover: localCover || detail?.cover || "",
+              year: detail?.year || seasonInfo.year || "",
+              season: detail?.season || seasonInfo.season || "未知季度",
+              state: watchState,
+              recordDate: todayStr,
+              downloadPath: src.kind === "folder" ? src.path : ""
+            });
+          } else {
+            const cleanTitle = String(entry.customTitle || entry.cleaned?.query || src.name).trim() || src.name;
+            noteInfo = {
+              isCustom: true,
+              CN: cleanTitle,
+              JP: "",
+              date: "",
+              year: "",
+              season: "未知季度",
+              catego: "其它",
+              mediaType: entry.cleaned?.isMovie ? "剧场版" : "TV",
+              episode: Math.max(0, Number(entry.customEpisodes) || Number(src.videoCount) || 0),
+              AnimeMake: "未知",
+              director: "未知",
+              music: "未知",
+              state: watchState,
+              recordDate: todayStr,
+              url: "",
+              netaba: "",
+              cover: "",
+              downloadPath: src.kind === "folder" ? src.path : ""
+            };
+          }
+
+          const initialWatchedEpisodes = computeInitialWatchedEpisodesForBatchArchive(
+            watchState,
+            noteInfo.episode,
+            src.videoCount
+          );
+
+          const createRes = await noteManager.createAnimeNote(app, settings, noteInfo, {
+            ...scoreOptions,
+            watchedEpisodes: initialWatchedEpisodes,
+            netabaEmbedEnabled: settings.netabaEmbedEnabled !== false,
+            animeInfoCollapsedByDefault: Boolean(settings.animeInfoCollapsedByDefault)
+          });
+
+          const noteFile = createRes.file || app.vault.getAbstractFileByPath(createRes.filePath);
+          const createdItem = {
+            name: noteInfo.CN,
+            japaneseName: noteInfo.JP || "",
+            subjectId,
+            file: noteFile,
+            path: noteFile?.path || createRes.filePath,
+            downloadPath: src.kind === "folder" ? src.path : "",
+            state: watchState,
+            watchedEpisodes: initialWatchedEpisodes,
+            totalEpisodes: Number(noteInfo.episode) || 0
+          };
+
+          // 原地绑定：绝不移动或重命名磁盘上的任何视频文件
+          if (src.kind === "folder") {
+            await indexSvc.bindFolderToAnime(this.plugin, createdItem, src.path, { replacePrimary: true });
+          } else {
+            await indexSvc.bindLooseFilesToAnime(this.plugin, createdItem, [src.path]);
+          }
+
+          state.createdSummary.push({
+            ok: true,
+            created: Boolean(createRes.created),
+            title: noteInfo.CN,
+            filePath: createdItem.path,
+            file: noteFile,
+            sourcePath: src.path,
+            mode: entry.mode
+          });
+        } catch (err) {
+          state.createdSummary.push({
+            ok: false,
+            title: label,
+            sourcePath: src.path,
+            error: err?.message || "建档失败"
+          });
+        }
+
+        state.progressDone++;
+        if (this.batchProgFillEl) {
+          const pct = Math.min(100, Math.round((state.progressDone / Math.max(1, state.progressTotal)) * 100));
+          this.batchProgFillEl.style.width = `${pct}%`;
+        }
+      }
+
+      const okCount = state.createdSummary.filter((s) => s.ok).length;
+      if (okCount > 0) {
+        setSamplePreviewActive(this.plugin, false);
+        // 从扫描结果的 unmatched 中移除已建档项
+        const doneSrcPaths = new Set(state.createdSummary.filter((s) => s.ok).map((s) => indexSvc.normPathCompareKey(s.sourcePath)));
+        if (this.scanResults && Array.isArray(this.scanResults.unmatched)) {
+          this.scanResults.unmatched = this.scanResults.unmatched.filter(
+            (u) => !doneSrcPaths.has(indexSvc.normPathCompareKey(u.path))
+          );
+          this.unmatchedCheckedIds = new Set(this.scanResults.unmatched.map((u) => u.id));
+        }
+        if (typeof this.plugin.collectDashboardItems === "function") {
+          const freshItems = await this.plugin.collectDashboardItems().catch(() => null);
+          if (Array.isArray(freshItems)) {
+            this.allItems = freshItems.filter((it) => it && !it.isSamplePreviewItem);
+          }
+        }
+        await this.notifyVaultChanged();
+      }
+
+      state.phase = "done";
+      if (this.modalEl && this.modalEl.isConnected) {
+        this.renderScanView();
+      }
+    }
+
+    renderBatchArchiveQueue(scanView) {
+      const state = this.batchArchiveState;
+      if (!state) return;
+
+      const panel = scanView.createDiv("bm-lk-batch-panel");
+      panel.dataset.lkBatchPhase = state.phase;
+
+      // 阶段一：识别中
+      if (state.phase === "recognizing") {
+        const box = panel.createDiv("bm-lk-batch-progress-box");
+        const titleEl = box.createDiv("bm-lk-batch-title");
+        titleEl.appendChild(v07Core.icon("search", 16));
+        titleEl.createSpan({ text: "正在为未建档目录匹配 Bangumi 条目…" });
+        this.batchProgTextEl = box.createDiv({
+          cls: "bm-lk-batch-sub",
+          text: `正在识别 (${state.progressDone}/${state.progressTotal})：${state.currentLabel}`
+        });
+        const bar = box.createDiv("bm-lk-batch-bar");
+        this.batchProgFillEl = bar.createDiv("bm-lk-batch-bar-fill");
+        const pct = Math.min(100, Math.round((state.progressDone / Math.max(1, state.progressTotal)) * 100));
+        this.batchProgFillEl.style.width = `${pct}%`;
+
+        const actRow = box.createDiv("bm-lk-pane-tools");
+        const stopBtn = actRow.createEl("button", {
+          cls: "bm-lk-btn",
+          text: "停止识别，直接核对已识别项"
+        });
+        stopBtn.onclick = () => {
+          state.abortFlag.aborted = true;
+        };
+        return;
+      }
+
+      // 阶段二：待核对预览
+      if (state.phase === "preview") {
+        const checkedEntries = state.entries.filter((e) => e.checked);
+        const bgmHits = checkedEntries.filter((e) => e.mode === "bangumi" && e.candidates.length > 0).length;
+        const customCnt = checkedEntries.length - bgmHits;
+
+        const head = panel.createDiv("bm-lk-batch-head");
+        const titleWrap = head.createDiv("bm-lk-batch-title-wrap");
+        const tLine = titleWrap.createDiv("bm-lk-batch-title");
+        tLine.appendChild(v07Core.icon("sparkles", 15));
+        tLine.createSpan({ text: `待核对入藏队列（已选 ${checkedEntries.length} / ${state.entries.length} 项）` });
+        titleWrap.createDiv({
+          cls: "bm-lk-batch-sub",
+          text: `Bangumi 匹配 ${bgmHits} 项 · 自定义建档 ${customCnt} 项。建档后仅生成 Markdown 笔记并原地绑定路径，绝不移动或重命名任何本地视频。`
+        });
+
+        const ctrls = head.createDiv("bm-lk-batch-controls");
+        ctrls.createSpan({
+          attr: { style: "font-size:12px;color:var(--bm7-ink-2);" },
+          text: "批量状态："
+        });
+        const batchStateSel = ctrls.createEl("select", { cls: "bm-lk-batch-select" });
+        for (const st of ["想看", "在看", "已看"]) {
+          const opt = batchStateSel.createEl("option", { value: st, text: st });
+          if (st === state.defaultWatchState) opt.selected = true;
+        }
+        batchStateSel.onchange = () => {
+          state.defaultWatchState = batchStateSel.value;
+        };
+
+        const backBtn = ctrls.createEl("button", {
+          cls: "bm-lk-btn is-sm",
+          text: "返回扫描结果"
+        });
+        backBtn.onclick = () => {
+          this.batchArchiveState = null;
+          this.renderScanView();
+        };
+
+        const commitBtn = ctrls.createEl("button", {
+          cls: "bm-lk-btn is-sm is-primary",
+          text: `一键建档并原地绑定 (${checkedEntries.length})`
+        });
+        commitBtn.dataset.lkAction = "batch-archive-commit";
+        commitBtn.disabled = checkedEntries.length === 0;
+        commitBtn.onclick = () => this.commitBatchArchiveCreation();
+
+        const listEl = panel.createDiv("bm-lk-batch-list");
+        for (const entry of state.entries) {
+          const row = listEl.createDiv(`bm-lk-batch-row ${entry.checked ? "" : "is-unchecked"}`);
+
+          // 左：本地文件夹/视频源信息
+          const srcCol = row.createDiv("bm-lk-batch-src");
+          const cb = srcCol.createEl("input", { type: "checkbox" });
+          cb.checked = entry.checked;
+          cb.onchange = () => {
+            entry.checked = cb.checked;
+            this.renderScanView();
+          };
+          srcCol.appendChild(v07Core.icon(entry.source.kind === "folder" ? "folder" : "film", 15));
+          const srcMeta = srcCol.createDiv("bm-lk-file-main");
+          srcMeta.createDiv({ cls: "bm-lk-file-name", text: entry.source.name, title: entry.source.path });
+          srcMeta.createDiv({
+            cls: "bm-lk-file-sub",
+            text: `${entry.source.videoCount || 1} 个视频 · 识别词「${entry.cleaned.query || entry.source.name}」`
+          });
+
+          const arrowCol = row.createDiv("bm-lk-batch-arrow");
+          arrowCol.appendChild(v07Core.icon("chevronRight", 15));
+
+          // 右：Bangumi 候选预览 / 自定义建档
+          const candCol = row.createDiv("bm-lk-batch-cand");
+          const selectedCand =
+            entry.mode === "bangumi" && entry.candidates.length > 0
+              ? entry.candidates[entry.selectedIndex] || entry.candidates[0]
+              : null;
+
+          if (selectedCand) {
+            const sid = bangumiApi.getSubjectId(selectedCand.url);
+            const mainLine = candCol.createDiv("bm-lk-batch-cand-main");
+            const covBox = mainLine.createDiv("bm-lk-batch-cover");
+            if (sid) {
+              const img = covBox.createEl("img", {
+                attr: {
+                  src: `https://api.bgm.tv/v0/subjects/${encodeURIComponent(sid)}/image?type=common`,
+                  alt: selectedCand.title,
+                  loading: "lazy"
+                }
+              });
+              img.onerror = () => {
+                covBox.empty();
+                covBox.appendChild(v07Core.icon("film", 16));
+              };
+            } else {
+              covBox.appendChild(v07Core.icon("film", 16));
+            }
+            const metaBox = mainLine.createDiv("bm-lk-batch-cand-meta");
+            metaBox.createDiv({
+              cls: "bm-lk-batch-cand-title",
+              text: selectedCand.title
+            });
+            metaBox.createDiv({
+              cls: "bm-lk-batch-cand-desc",
+              text: [selectedCand.description || "", sid ? `BGM #${sid}` : ""].filter(Boolean).join(" · ")
+            });
+          } else {
+            const customHead = candCol.createDiv("bm-lk-batch-tools");
+            customHead.createSpan({ cls: "bm-lk-batch-custom-badge", text: "自定义动画建档" });
+            customHead.createSpan({ cls: "bm-lk-batch-inline-label", text: "片名" });
+            const titleInp = customHead.createEl("input", {
+              type: "text",
+              cls: "bm-lk-batch-search-inp",
+              placeholder: "输入要写入笔记的动画名称…"
+            });
+            titleInp.value = entry.customTitle;
+            titleInp.oninput = () => {
+              entry.customTitle = titleInp.value.trim();
+            };
+          }
+
+          if (entry.lookupError) {
+            candCol.createDiv({
+              attr: { style: "font-size:11.5px;color:var(--bm7-live);" },
+              text: entry.lookupError
+            });
+          }
+
+          // 行内纠偏工具：换候选 / 关键词或 ID 重搜 / 切自定义 / 单行观看状态
+          const tools = candCol.createDiv("bm-lk-batch-tools");
+          if (entry.mode === "bangumi" && entry.candidates.length > 1) {
+            const pickCandBtn = tools.createEl("button", {
+              cls: "bm-lk-btn is-sm",
+              text: `更换候选 (${entry.candidates.length})`
+            });
+            pickCandBtn.onclick = () => {
+              v07Core.popover(
+                pickCandBtn,
+                (popBox, close) => {
+                  entry.candidates.forEach((c, idx) => {
+                    const itemBtn = popBox.createEl("button", {
+                      cls: "bm7-menu-item",
+                      attr: { type: "button" }
+                    });
+                    if (idx === entry.selectedIndex) itemBtn.appendChild(v07Core.icon("check", 13));
+                    const sp = itemBtn.createSpan({
+                      text: `${c.title}${c.description ? `（${c.description.slice(0, 32)}）` : ""}`
+                    });
+                    void sp;
+                    itemBtn.onclick = () => {
+                      entry.selectedIndex = idx;
+                      entry.mode = "bangumi";
+                      close();
+                      this.renderScanView();
+                    };
+                  });
+                },
+                { width: 320, alignRight: true, title: "选择对应的 Bangumi 条目" }
+              );
+            };
+          }
+
+          if (entry.mode === "custom") {
+            tools.createSpan({ cls: "bm-lk-batch-inline-label", text: "搜词" });
+          }
+          const reInp = tools.createEl("input", {
+            type: "text",
+            cls: "bm-lk-batch-search-inp",
+            placeholder: "改关键词或填 Bangumi ID 重搜…"
+          });
+          reInp.value = entry.queryText;
+          reInp.onkeydown = (ev) => {
+            if (ev.key === "Enter") {
+              ev.preventDefault();
+              this.reSearchBatchEntry(entry, reInp.value);
+            }
+          };
+
+          const reBtn = tools.createEl("button", {
+            cls: "bm-lk-btn is-sm",
+            text: entry.reSearching ? "搜索中…" : "重搜"
+          });
+          reBtn.disabled = entry.reSearching;
+          reBtn.onclick = () => this.reSearchBatchEntry(entry, reInp.value);
+
+          const toggleCustomBtn = tools.createEl("button", {
+            cls: "bm-lk-btn is-sm is-ghost",
+            text: entry.mode === "custom" ? "用 Bangumi 匹配" : "改用自定义建档"
+          });
+          toggleCustomBtn.onclick = () => {
+            if (entry.mode === "custom") {
+              if (entry.candidates.length > 0) {
+                entry.mode = "bangumi";
+                this.renderScanView();
+              } else {
+                this.reSearchBatchEntry(entry, reInp.value || entry.customTitle);
+              }
+            } else {
+              entry.mode = "custom";
+              this.renderScanView();
+            }
+          };
+
+          const rowStateSel = tools.createEl("select", { cls: "bm-lk-batch-select" });
+          for (const optDef of [
+            { v: "", l: `状态：${state.defaultWatchState}` },
+            { v: "想看", l: "想看" },
+            { v: "在看", l: "在看" },
+            { v: "已看", l: "已看" }
+          ]) {
+            const opt = rowStateSel.createEl("option", { value: optDef.v, text: optDef.l });
+            if (entry.watchState === optDef.v) opt.selected = true;
+          }
+          rowStateSel.onchange = () => {
+            entry.watchState = rowStateSel.value;
+          };
+        }
+        const footNote = panel.createDiv("bm-lk-batch-foot-note");
+        footNote.createSpan({ text: `共 ${state.entries.length} 项待核对 · 支持逐条改词重搜、切自定义建档或调整观看状态` });
+        footNote.createSpan({ text: "安全承诺：仅新建笔记并原地绑定，绝不移动或重命名磁盘原视频" });
+        return;
+      }
+
+      // 阶段三 A：建档写入中
+      if (state.phase === "creating") {
+        const box = panel.createDiv("bm-lk-batch-progress-box");
+        const titleEl = box.createDiv("bm-lk-batch-title");
+        titleEl.appendChild(v07Core.icon("sparkles", 16));
+        titleEl.createSpan({ text: "正在批量生成动画笔记并原地绑定本地路径…" });
+        this.batchProgTextEl = box.createDiv({
+          cls: "bm-lk-batch-sub",
+          text: `正在处理 (${state.progressDone}/${state.progressTotal})：《${state.currentLabel}》`
+        });
+        const bar = box.createDiv("bm-lk-batch-bar");
+        this.batchProgFillEl = bar.createDiv("bm-lk-batch-bar-fill");
+        const pct = Math.min(100, Math.round((state.progressDone / Math.max(1, state.progressTotal)) * 100));
+        this.batchProgFillEl.style.width = `${pct}%`;
+        return;
+      }
+
+      // 阶段三 B：建档入馆完成
+      const okRows = state.createdSummary.filter((s) => s.ok);
+      const failRows = state.createdSummary.filter((s) => !s.ok);
+      const head = panel.createDiv("bm-lk-batch-head");
+      const titleWrap = head.createDiv("bm-lk-batch-title-wrap");
+      const tLine = titleWrap.createDiv("bm-lk-batch-title");
+      tLine.appendChild(v07Core.icon("check", 16));
+      tLine.createSpan({ text: `建档入馆完成：成功 ${okRows.length} 部${failRows.length > 0 ? `，未完成 ${failRows.length} 部` : ""}` });
+      titleWrap.createDiv({
+        cls: "bm-lk-batch-sub",
+        text: "已自动保存封面、生成笔记并原地绑定目录路径，你的硬盘原视频文件未发生任何移动或重命名。"
+      });
+      const doneCtrls = head.createDiv("bm-lk-batch-controls");
+      const backBtn = doneCtrls.createEl("button", { cls: "bm-lk-btn is-sm", text: "返回扫描结果" });
+      backBtn.onclick = () => {
+        this.batchArchiveState = null;
+        this.renderScanView();
+      };
+      const finishBtn = doneCtrls.createEl("button", { cls: "bm-lk-btn is-sm is-primary", text: "完成并关闭" });
+      finishBtn.onclick = () => this.close();
+
+      const doneList = panel.createDiv("bm-lk-batch-done-list");
+      for (const s of state.createdSummary) {
+        const itemRow = doneList.createDiv("bm-lk-batch-done-item");
+        const left = itemRow.createDiv("bm-lk-file-main");
+        left.createDiv({
+          cls: "bm-lk-file-name",
+          text: s.ok ? `《${s.title}》${s.created ? "" : "（已存在，已补绑本地目录）"}` : `《${s.title}》建档未完成：${s.error}`
+        });
+        left.createDiv({ cls: "bm-lk-file-sub", text: s.sourcePath });
+        if (s.ok && s.file) {
+          const openBtn = itemRow.createEl("button", { cls: "bm-lk-btn is-sm", text: "打开笔记" });
+          openBtn.onclick = async () => {
+            const leaf = this.plugin.app.workspace.getLeaf(false);
+            await leaf.openFile(s.file);
+            this.close();
+          };
+        }
+      }
+    }
   };
+}
+
+function computeInitialWatchedEpisodesForBatchArchive(watchState, totalEpisodes, videoCount) {
+  if (String(watchState || "").trim() !== "已看") return 0;
+  const total = Number(totalEpisodes);
+  if (Number.isFinite(total) && total > 0) return Math.floor(total);
+  const cnt = Number(videoCount);
+  if (Number.isFinite(cnt) && cnt > 0) return Math.floor(cnt);
+  return 0;
 }
 
 function openLocalMediaLinkerModal(plugin, items, options = {}) {
@@ -4263,5 +5212,6 @@ function openLocalMediaLinkerModal(plugin, items, options = {}) {
 
 module.exports = {
   LOCAL_MEDIA_LINKER_CSS,
+  computeInitialWatchedEpisodesForBatchArchive,
   openLocalMediaLinkerModal
 };

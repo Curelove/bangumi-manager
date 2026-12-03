@@ -3,7 +3,10 @@ const noteUtils = require("./note-utils.js");
 const noteManager = require("./note-manager.js");
 const roxyMascotService = require("./roxy-mascot-service.js");
 const v07Core = require("./v07-core.js");
+const v07Themes = require("./v07-themes.js");
 const localMediaIndexService = require("./local-media-index-service.js");
+const preferenceCascade = require("./preference-cascade-service.js");
+const downloaderAdapters = require("./downloader-adapters.js");
 const {
   tryRequireNode,
   isDesktopNodeAvailable,
@@ -107,20 +110,6 @@ function getSafeTmpDir() {
 function getSafeHomeDir() {
   const osMod = tryRequireNode("os");
   return osMod && typeof osMod.homedir === "function" ? osMod.homedir() : "";
-}
-
-function generateRandomUuid() {
-  const cryptoMod = tryRequireNode("crypto");
-  if (cryptoMod && typeof cryptoMod.randomUUID === "function") {
-    return cryptoMod.randomUUID();
-  }
-  if (typeof globalThis.crypto !== "undefined" && typeof globalThis.crypto.randomUUID === "function") {
-    return globalThis.crypto.randomUUID();
-  }
-  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
-    const r = (Math.random() * 16) | 0;
-    return (c === "x" ? r : (r & 0x3) | 0x8).toString(16);
-  });
 }
 
 const OFFICIAL_QBITTORRENT_URL = "https://www.qbittorrent.org/download";
@@ -457,15 +446,6 @@ function fetchResponseViaNode(targetUrl, timeoutMs = 9000, extraHeaders = {}, me
     } else {
       doDirect();
     }
-  });
-}
-
-function fetchTextViaNode(targetUrl, timeoutMs = 9000, extraHeaders = {}) {
-  return fetchResponseViaNode(targetUrl, timeoutMs, extraHeaders, "GET", "").then((res) => {
-    if (res.status >= 200 && res.status < 300) return res.text;
-    const err = new Error(`HTTP ${res.status}`);
-    err.status = res.status;
-    throw err;
   });
 }
 
@@ -2711,150 +2691,10 @@ function getQbittorrentBtBackupDir() {
 }
 
 /**
- * 检测本机 qBittorrent 安装路径与运行状态（兼容 Windows 多盘符与 64位注册表、macOS .app 与 Linux）
+ * 检测本机 qBittorrent 安装路径与运行状态（统一委托 downloader-adapters.js 避免重复代码）
  */
 function detectQbittorrentStatus(plugin) {
-  const enabled = plugin?.settings?.enableQbittorrentIntegration !== false;
-  if (!enabled || !isDesktopNodeAvailable()) {
-    return {
-      enabled: enabled && isDesktopNodeAvailable(),
-      installed: false,
-      running: false,
-      pid: null,
-      exePath: "",
-      officialDownloadUrl: OFFICIAL_QBITTORRENT_URL,
-      mobileEnv: !isDesktopNodeAvailable()
-    };
-  }
-
-  const plat = typeof process !== "undefined" ? process.platform : "";
-  const candidates = [];
-  const customPath = String(plugin?.settings?.qbittorrentExecutablePath || "").trim();
-  if (customPath) {
-    candidates.push(customPath);
-  }
-
-  if (plat === "win32") {
-    for (const drive of ["C:", "D:", "E:", "F:", "G:"]) {
-      try {
-        if (!fs.existsSync(`${drive}/`)) continue;
-      } catch (_) {
-        continue;
-      }
-      candidates.push(
-        `${drive}/Program Files/qBittorrent/qbittorrent.exe`,
-        `${drive}/Program Files (x86)/qBittorrent/qbittorrent.exe`,
-        `${drive}/qBittorrent/qbittorrent.exe`
-      );
-    }
-    const localAppData = getSafeEnv().LOCALAPPDATA || "";
-    const userProfile = getSafeEnv().USERPROFILE || "";
-    if (localAppData) {
-      candidates.push(path.join(localAppData, "Programs/qBittorrent/qbittorrent.exe"));
-    }
-    if (userProfile) {
-      candidates.push(path.join(userProfile, "scoop/apps/qbittorrent/current/qbittorrent.exe"));
-    }
-  } else if (plat === "darwin") {
-    const home = getSafeHomeDir();
-    candidates.push("/Applications/qbittorrent.app/Contents/MacOS/qbittorrent");
-    if (home) {
-      candidates.push(path.join(home, "Applications/qbittorrent.app/Contents/MacOS/qbittorrent"));
-    }
-  } else {
-    candidates.push(
-      "/usr/bin/qbittorrent",
-      "/usr/local/bin/qbittorrent",
-      "/snap/bin/qbittorrent"
-    );
-  }
-
-  let exePath = "";
-  for (const c of candidates) {
-    try {
-      if (c && fs.existsSync(c)) {
-        exePath = path.normalize(c);
-        break;
-      }
-    } catch (e) {}
-  }
-
-  // Windows 64位 / 32位 / 用户级注册表兜底探测
-  if (!exePath && isWinPlatform()) {
-    const regKeys = [
-      'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\qBittorrent',
-      'HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\qBittorrent',
-      'HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\qBittorrent'
-    ];
-    for (const rk of regKeys) {
-      try {
-        const regOut = execSync(`reg query "${rk}" /v DisplayIcon`, {
-          encoding: "utf8",
-          stdio: ["ignore", "pipe", "ignore"],
-          timeout: 1200
-        });
-        const m = regOut.match(/([A-Za-z]:\\[^"\r\n,]+qbittorrent\.exe)/i);
-        if (m && m[1] && fs.existsSync(m[1])) {
-          exePath = path.normalize(m[1]);
-          break;
-        }
-      } catch (e) {}
-    }
-  } else if (!exePath && plat !== "win32") {
-    try {
-      const whichOut = String(
-        execSync("which qbittorrent", {
-          encoding: "utf8",
-          stdio: ["ignore", "pipe", "ignore"],
-          timeout: 1000
-        }) || ""
-      ).trim();
-      if (whichOut && fs.existsSync(whichOut)) {
-        exePath = path.normalize(whichOut);
-      }
-    } catch (_) {}
-  }
-
-  let running = false;
-  let pid = null;
-  if (exePath && isWinPlatform()) {
-    try {
-      const taskOut = execSync('tasklist /FI "IMAGENAME eq qbittorrent.exe" /FO CSV /NH', {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"],
-        timeout: 1500
-      });
-      const m = taskOut.match(/"qbittorrent\.exe","(\d+)"/i);
-      if (m && m[1]) {
-        running = true;
-        pid = Number(m[1]);
-      }
-    } catch (e) {}
-  } else if (exePath && plat !== "win32") {
-    try {
-      const pgrepOut = String(
-        execSync("pgrep -ix qbittorrent", {
-          encoding: "utf8",
-          stdio: ["ignore", "pipe", "ignore"],
-          timeout: 1200
-        }) || ""
-      ).trim();
-      const firstPid = Number(pgrepOut.split(/\s+/)[0]);
-      if (Number.isFinite(firstPid) && firstPid > 0) {
-        running = true;
-        pid = firstPid;
-      }
-    } catch (_) {}
-  }
-
-  return {
-    enabled: true,
-    installed: Boolean(exePath),
-    running,
-    pid,
-    exePath,
-    officialDownloadUrl: OFFICIAL_QBITTORRENT_URL
-  };
+  return downloaderAdapters.detectQbittorrentCliStatus(plugin);
 }
 
 /**
@@ -3129,98 +2969,44 @@ function enrichMagnetUrlWithTrackers(rawMagnet) {
 }
 
 /**
- * 向 qBittorrent 投递一个或多个下载任务（优先预取 .torrent 种子元数据文件并注入 HTTP/HTTPS Tracker，自动携带 --save-path 指向该番剧的本地文件夹）
+ * 统一三档下载投递入口（兼容 qB CLI、qB WebUI、Aria2/Motrix RPC、比特彗星/迅雷/FDM/系统默认 BT、网盘磁力复制）
  */
-async function dispatchDownloadToQbittorrent(plugin, item, episodeTargets, options = {}) {
-  const targets = Array.isArray(episodeTargets) ? episodeTargets : [episodeTargets];
-  if (targets.length === 0) {
-    return { ok: false, reason: "没有可投递的磁力或种子链接" };
-  }
-
-  const qbStatus = detectQbittorrentStatus(plugin);
-  if (!qbStatus.enabled || !qbStatus.installed || !qbStatus.exePath) {
-    return { ok: false, reason: "qb_unavailable", qbStatus };
-  }
-
-  const autoCreate = plugin?.settings?.qbittorrentAutoCreateFolder !== false;
-  const folderRes = await ensureAnimeLocalDownloadFolder(plugin, item, autoCreate);
-  if (autoCreate && !folderRes.ok) {
-    return {
-      ok: false,
-      reason: folderRes.error || "无法创建本地动画保存目录，请检查插件设置中的「新下载默认保存目录」"
-    };
-  }
-  const { targetPath } = folderRes;
-  const winSavePath = targetPath ? path.normalize(targetPath) : "";
-
-  let torrentFileHitCount = 0;
-  const resolvedArgs = await Promise.all(
-    targets.map(async (t) => {
-      if (typeof t === "string") {
-        if (isDeadEnclosureRssFeed(t)) return "";
-        return t.startsWith("magnet:?") ? enrichMagnetUrlWithTrackers(t) : t;
-      }
-      const cachedTorrentPath = await tryDownloadTorrentFileToCache(t, 2800).catch(() => "");
-      if (cachedTorrentPath && fs.existsSync(cachedTorrentPath)) {
-        torrentFileHitCount++;
-        return path.normalize(cachedTorrentPath);
-      }
-      if (t?.magnetUrl) {
-        return enrichMagnetUrlWithTrackers(t.magnetUrl);
-      }
-      return t?.torrentUrl && !isDeadEnclosureRssFeed(t.torrentUrl) ? t.torrentUrl : "";
-    })
-  );
-
-  const urls = resolvedArgs.filter(Boolean);
-  if (urls.length === 0) {
-    return { ok: false, reason: "没有可投递的磁力或种子链接" };
-  }
-
-  const skipDialog =
-    options.skipDialog !== undefined
-      ? Boolean(options.skipDialog)
-      : plugin?.settings?.qbittorrentSkipDialog !== false;
-
-  const cliArgs = [];
-  if (winSavePath) {
-    cliArgs.push(`--save-path=${winSavePath}`);
-  }
-  cliArgs.push(`--skip-dialog=${skipDialog ? "true" : "false"}`);
-  if (options.addStopped) {
-    cliArgs.push("--add-stopped=true");
-  }
-  cliArgs.push(...urls);
-
-  try {
-    const child = spawn(qbStatus.exePath, cliArgs, {
-      detached: true,
-      stdio: "ignore",
-      windowsHide: false
-    });
-    child.unref();
-
+async function dispatchDownloadForAnime(plugin, item, episodeTargets, options = {}) {
+  const res = await downloaderAdapters.dispatchDownloadTargets(plugin, item, episodeTargets, {
+    ...options,
+    ensureFolderFn: ensureAnimeLocalDownloadFolder,
+    tryCacheTorrentFn: tryDownloadTorrentFileToCache,
+    enrichMagnetFn: enrichMagnetUrlWithTrackers,
+    compactMagnetFn: buildCompactMobileMagnet
+  });
+  if (res && res.ok && res.tier === 1) {
+    const meta = downloaderAdapters.getDownloaderMeta(res.adapterId);
     roxyMascotService.emitRoxyEvent(plugin, {
       type: "download:dispatched",
       state: "success",
       category: "追番下载",
       priority: roxyMascotService.PRIORITY.HIGH,
-      dedupeKey: `dl:${item?.name}:${urls.length}:${Date.now()}`,
-      message: `已经帮您把《${item?.name || "作品"}》的 ${urls.length} 集下载任务发送给 qBittorrent 了${
-        torrentFileHitCount > 0 ? `（已预先拉取 ${torrentFileHitCount} 份种子文件）` : "（已附带加速节点列表）"
+      dedupeKey: `dl:${item?.name}:${res.dispatchedCount}:${Date.now()}`,
+      message: `已经帮您把《${item?.name || "作品"}》的 ${res.dispatchedCount} 集下载任务发送给 ${meta.shortName} 了${
+        res.torrentFileHitCount > 0 ? `（已预先拉取 ${res.torrentFileHitCount} 份种子文件）` : "（已附带加速节点列表）"
       }，保存位置已对准本地番剧目录哦。`
     });
-
-    return {
-      ok: true,
-      dispatchedCount: urls.length,
-      torrentFileHitCount,
-      savePath: targetPath,
-      wasRunning: qbStatus.running
-    };
-  } catch (err) {
-    return { ok: false, reason: err.message, qbStatus };
   }
+  return res;
+}
+
+/**
+ * 向 qBittorrent 投递一个或多个下载任务（保留导出兼容，内部复用统一适配器底座）
+ */
+async function dispatchDownloadToQbittorrent(plugin, item, episodeTargets, options = {}) {
+  const resolvedId =
+    options.adapterId ||
+    downloaderAdapters.resolveActiveDownloaderId(plugin, item);
+  const effectiveId = downloaderAdapters.canDownloaderAutoFollow(resolvedId) ? resolvedId : "qb_cli";
+  return dispatchDownloadForAnime(plugin, item, episodeTargets, {
+    ...options,
+    adapterId: effectiveId
+  });
 }
 
 /**
@@ -3598,9 +3384,10 @@ async function pollPluginRssSubscriptions(plugin, options = {}) {
       await healPollutedPluginRssSubscriptions(plugin).catch(() => {});
     }
     const qbStatus = detectQbittorrentStatus(plugin);
-    if (!qbStatus.enabled || !qbStatus.installed) {
-      return { checked: 0, dispatched: 0, skippedStopped: 0, qbNotReady: true };
-    }
+    const fetchXmlFn =
+      typeof options.fetchRssXmlFn === "function" ? options.fetchRssXmlFn : fetchComicatRssXml;
+    const dispatchFn =
+      typeof options.dispatchFn === "function" ? options.dispatchFn : dispatchDownloadForAnime;
 
     const subMap = ensurePluginRssSubMap(plugin);
     const items = options.targetItem
@@ -3628,6 +3415,7 @@ async function pollPluginRssSubscriptions(plugin, options = {}) {
     let checked = 0;
     let dispatched = 0;
     let skippedStopped = 0;
+    let qbNotReady = false;
     let dirty = false;
 
     for (const [key, sub] of entriesToPoll) {
@@ -3655,10 +3443,18 @@ async function pollPluginRssSubscriptions(plugin, options = {}) {
         dirty = true;
       }
 
+      // 按单部番剧实际生效的下载器独立判定可用性：不因全局默认非直连或未装 qB CLI 而误杀单番覆写为 Motrix / Aria2 / qB WebUI 的追更任务
+      const itemDlId = downloaderAdapters.resolveActiveDownloaderId(plugin, noteItem);
+      const directId = downloaderAdapters.canDownloaderAutoFollow(itemDlId) ? itemDlId : "qb_cli";
+      if (directId === "qb_cli" && (!qbStatus.enabled || !qbStatus.installed)) {
+        qbNotReady = true;
+        continue;
+      }
+
       checked++;
       let xml = "";
       try {
-        xml = await fetchComicatRssXml(sub.rssUrl);
+        xml = await fetchXmlFn(sub.rssUrl);
       } catch (_) {
         continue;
       }
@@ -3713,7 +3509,7 @@ async function pollPluginRssSubscriptions(plugin, options = {}) {
       }
 
       if (newTargets.length > 0) {
-        const dlRes = await dispatchDownloadToQbittorrent(plugin, noteItem, newTargets);
+        const dlRes = await dispatchFn(plugin, noteItem, newTargets, { adapterId: directId });
         if (dlRes && dlRes.ok) {
           dispatched += newTargets.length;
           for (const t of newTargets) matchedSet.add(t.infoHash);
@@ -3728,7 +3524,7 @@ async function pollPluginRssSubscriptions(plugin, options = {}) {
     if (dirty && typeof plugin.saveSettings === "function") {
       await plugin.saveSettings().catch(() => {});
     }
-    return { checked, dispatched, skippedStopped };
+    return { checked, dispatched, skippedStopped, ...(qbNotReady ? { qbNotReady: true } : {}) };
   } finally {
     if (setLock) plugin._isPollingPluginRss = false;
   }
@@ -5377,8 +5173,768 @@ function buildCandidateKeywordsForAnime(item, extraAliases = []) {
   return candidates;
 }
 
+const DOWNLOAD_MODAL_V099_STYLE_ID = "bm9-download-modal-styles";
+
+const DOWNLOAD_MODAL_V099_CSS = String.raw`
+.modal.curator-download-modal-shell.bm7-root{
+  background:var(--bm7-surface) !important;
+  color:var(--bm7-ink) !important;
+  border:1px solid var(--bm7-line) !important;
+  box-shadow:var(--bm7-shadow-lift) !important;
+  border-radius:16px !important;
+  overflow:hidden;
+  box-sizing:border-box;
+}
+.modal.curator-download-modal-shell.bm7-root .modal-close-button{
+  color:var(--bm7-ink-2) !important;
+}
+.modal.curator-download-modal-shell.bm7-root .modal-close-button:hover{
+  color:var(--bm7-ink) !important;
+  background:var(--bm7-surface-3) !important;
+}
+.curator-download-modal-shell.bm7-root .curator-download-modal{
+  color:var(--bm7-ink);
+  min-width:0;
+  max-width:100%;
+  box-sizing:border-box;
+  overflow-x:hidden;
+}
+.curator-download-modal-shell.bm7-root .curator-dl-header{
+  border-bottom-color:var(--bm7-line);
+}
+.curator-download-modal-shell.bm7-root .curator-dl-title{
+  color:var(--bm7-ink);
+}
+.curator-download-modal-shell.bm7-root .curator-dl-meta-sub{
+  color:var(--bm7-ink-2);
+}
+.curator-download-modal-shell.bm7-root .curator-dl-btn,
+.curator-download-modal-shell.bm7-root .curator-dl-mini-btn,
+.curator-download-modal-shell.bm7-root .curator-dl-chip,
+.curator-download-modal-shell.bm7-root .curator-dl-subgroup-pill,
+.curator-download-modal-shell.bm7-root .curator-dl-streams-more-bar,
+.curator-download-modal-shell.bm7-root .bm9-dl-env-pill,
+.curator-download-modal-shell.bm7-root .bm9-dl-override-pill,
+.curator-download-modal-shell.bm7-root .bm9-dl-facet-chip,
+.curator-download-modal-shell.bm7-root .bm9-dl-setup-dl-card{
+  appearance:none !important;
+  -webkit-appearance:none !important;
+  box-shadow:none !important;
+  height:auto !important;
+  min-height:0 !important;
+  box-sizing:border-box;
+}
+.curator-download-modal-shell.bm7-root .curator-dl-btn{
+  border:1px solid var(--bm7-line) !important;
+  background:var(--bm7-surface-2) !important;
+  color:var(--bm7-ink) !important;
+  font-size:12.5px !important;
+  line-height:1.3;
+}
+.curator-download-modal-shell.bm7-root .curator-dl-btn:hover{
+  border-color:color-mix(in srgb, var(--bm7-accent) 55%, var(--bm7-line)) !important;
+  color:var(--bm7-accent) !important;
+  background:var(--bm7-surface-3) !important;
+}
+.curator-download-modal-shell.bm7-root .curator-dl-btn.is-primary,
+.curator-download-modal-shell.bm7-root .curator-dl-mini-btn.is-primary{
+  background:var(--bm7-accent) !important;
+  border-color:var(--bm7-accent) !important;
+  color:var(--bm7-accent-ink) !important;
+}
+.curator-download-modal-shell.bm7-root .curator-dl-btn.is-primary:hover,
+.curator-download-modal-shell.bm7-root .curator-dl-mini-btn.is-primary:hover{
+  filter:brightness(1.06);
+  color:var(--bm7-accent-ink) !important;
+}
+.curator-download-modal-shell.bm7-root .curator-dl-btn.is-accent,
+.curator-download-modal-shell.bm7-root .curator-dl-mini-btn.is-accent{
+  border-color:color-mix(in srgb, var(--bm7-accent) 45%, var(--bm7-line)) !important;
+  background:var(--bm7-accent-soft) !important;
+  color:var(--bm7-accent) !important;
+}
+.curator-download-modal-shell.bm7-root .curator-dl-mini-btn{
+  border:1px solid var(--bm7-line) !important;
+  background:var(--bm7-surface-2) !important;
+  color:var(--bm7-ink) !important;
+  font-size:12px !important;
+  padding:4px 10px !important;
+  border-radius:7px !important;
+  line-height:1.3;
+  white-space:nowrap;
+}
+.curator-download-modal-shell.bm7-root .curator-dl-mini-btn:hover{
+  border-color:var(--bm7-accent) !important;
+  color:var(--bm7-accent) !important;
+}
+.curator-download-modal-shell.bm7-root .curator-dl-mini-btn.is-subtle{
+  background:transparent !important;
+  color:var(--bm7-ink-2) !important;
+}
+.curator-download-modal-shell.bm7-root .curator-dl-keyword-input,
+.curator-download-modal-shell.bm7-root .bm9-dl-input{
+  background:var(--bm7-surface) !important;
+  color:var(--bm7-ink) !important;
+  border:1px solid var(--bm7-line) !important;
+  border-radius:8px !important;
+  font-size:12.5px !important;
+  padding:6px 10px !important;
+  min-width:0;
+  box-sizing:border-box;
+}
+.curator-download-modal-shell.bm7-root .curator-dl-env-box,
+.curator-download-modal-shell.bm7-root .curator-dl-search-box,
+.curator-download-modal-shell.bm7-root .curator-dl-autofollow-bar,
+.curator-download-modal-shell.bm7-root .curator-dl-stream-card,
+.curator-download-modal-shell.bm7-root .curator-dl-ep-row,
+.curator-download-modal-shell.bm7-root .curator-dl-empty-box{
+  border-color:var(--bm7-line);
+  background:var(--bm7-surface-2);
+  color:var(--bm7-ink);
+}
+.curator-download-modal-shell.bm7-root .curator-dl-stream-card.is-active{
+  border:1.5px solid var(--bm7-accent);
+  background:color-mix(in srgb, var(--bm7-accent) 10%, var(--bm7-surface));
+}
+.curator-download-modal-shell.bm7-root .curator-dl-stream-group,
+.curator-download-modal-shell.bm7-root .curator-dl-section-title,
+.curator-download-modal-shell.bm7-root .curator-dl-ep-num,
+.curator-download-modal-shell.bm7-root .curator-dl-ep-title,
+.curator-download-modal-shell.bm7-root .curator-dl-empty-title{
+  color:var(--bm7-ink);
+}
+.curator-download-modal-shell.bm7-root .curator-dl-ep-sub,
+.curator-download-modal-shell.bm7-root .curator-dl-section-hint,
+.curator-download-modal-shell.bm7-root .curator-dl-empty-sub,
+.curator-download-modal-shell.bm7-root .curator-dl-env-path{
+  color:var(--bm7-ink-2);
+}
+.curator-download-modal-shell.bm7-root .curator-dl-stream-tag{
+  background:var(--bm7-surface);
+  color:var(--bm7-ink-2);
+  border:1px solid color-mix(in srgb, var(--bm7-line) 75%, transparent);
+}
+.curator-download-modal-shell.bm7-root .curator-dl-stream-epcount{
+  background:var(--bm7-accent-soft);
+  color:var(--bm7-accent);
+}
+.curator-download-modal-shell.bm7-root .curator-dl-verify-banner{
+  border-color:color-mix(in srgb, var(--bm7-ok) 36%, var(--bm7-line));
+  background:color-mix(in srgb, var(--bm7-ok) 8%, var(--bm7-surface-2));
+}
+.curator-download-modal-shell.bm7-root .curator-dl-verify-title{
+  color:var(--bm7-ink);
+}
+.curator-download-modal-shell.bm7-root .curator-dl-verify-sub{
+  color:var(--bm7-ink-2);
+}
+
+/* v0.9.9 首航 3 秒定调卡 */
+.bm9-dl-setup-card{
+  display:flex;
+  flex-direction:column;
+  gap:10px;
+  padding:14px 16px;
+  border-radius:12px;
+  border:1px solid color-mix(in srgb, var(--bm7-accent) 36%, var(--bm7-line));
+  background:color-mix(in srgb, var(--bm7-accent) 7%, var(--bm7-surface-2));
+  min-width:0;
+}
+.bm9-dl-setup-head{
+  display:flex;
+  align-items:flex-start;
+  justify-content:space-between;
+  gap:10px;
+  flex-wrap:wrap;
+}
+.bm9-dl-setup-title{
+  margin:0;
+  font-size:14px;
+  font-weight:750;
+  color:var(--bm7-ink);
+  display:flex;
+  align-items:center;
+  gap:7px;
+}
+.bm9-dl-setup-sub{
+  font-size:12px;
+  color:var(--bm7-ink-2);
+  margin-top:3px;
+  line-height:1.48;
+}
+.bm9-dl-setup-grid{
+  display:grid;
+  grid-template-columns:repeat(3, minmax(0, 1fr));
+  gap:8px;
+  min-width:0;
+}
+@media (max-width: 680px){
+  .bm9-dl-setup-grid{
+    grid-template-columns:repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 440px){
+  .bm9-dl-setup-grid{
+    grid-template-columns:minmax(0, 1fr);
+  }
+}
+.bm9-dl-setup-dl-card{
+  display:flex !important;
+  flex-direction:column;
+  align-items:flex-start;
+  gap:4px;
+  padding:9px 11px !important;
+  border-radius:10px !important;
+  border:1.5px solid var(--bm7-line) !important;
+  background:var(--bm7-surface) !important;
+  color:var(--bm7-ink) !important;
+  text-align:left !important;
+  cursor:pointer;
+  min-width:0;
+  white-space:normal !important;
+  transition:border-color .14s ease, background .14s ease;
+}
+.bm9-dl-setup-dl-card:hover{
+  border-color:color-mix(in srgb, var(--bm7-accent) 55%, var(--bm7-line)) !important;
+}
+.bm9-dl-setup-dl-card.is-selected{
+  border-color:var(--bm7-accent) !important;
+  background:color-mix(in srgb, var(--bm7-accent) 10%, var(--bm7-surface)) !important;
+}
+.bm9-dl-setup-dl-top{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:6px;
+  width:100%;
+  min-width:0;
+}
+.bm9-dl-setup-dl-name{
+  font-size:12.5px;
+  font-weight:700;
+  color:var(--bm7-ink);
+}
+.bm9-dl-tier-tag{
+  font-size:11px;
+  font-weight:650;
+  padding:1px 6px;
+  border-radius:999px;
+  background:color-mix(in srgb, var(--bm7-ink) 8%, transparent);
+  color:var(--bm7-ink-2);
+  flex-shrink:0;
+}
+.bm9-dl-tier-tag.is-tier1{
+  background:color-mix(in srgb, var(--bm7-ok) 15%, transparent);
+  color:var(--bm7-ok);
+}
+.bm9-dl-tier-tag.is-tier2{
+  background:color-mix(in srgb, var(--bm7-gold) 16%, transparent);
+  color:var(--bm7-gold);
+}
+.bm9-dl-setup-dl-status{
+  font-size:11.5px;
+  color:var(--bm7-ink-2);
+  line-height:1.35;
+}
+.bm9-dl-setup-dl-status.is-hit{
+  color:var(--bm7-ok);
+  font-weight:600;
+}
+.bm9-dl-setup-row{
+  display:flex;
+  align-items:center;
+  gap:8px;
+  flex-wrap:wrap;
+  min-width:0;
+}
+.bm9-dl-setup-row .bm9-dl-input{
+  flex:1 1 220px;
+}
+.bm9-dl-setup-footer{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  flex-wrap:wrap;
+  padding-top:4px;
+}
+.bm9-dl-setup-test-msg{
+  font-size:12px;
+  color:var(--bm7-ink-2);
+  line-height:1.4;
+}
+.bm9-dl-setup-test-msg.is-ok{ color:var(--bm7-ok); font-weight:600; }
+.bm9-dl-setup-test-msg.is-err{ color:var(--bm7-live); }
+
+/* v0.9.9 常态快速模式 · 顶栏单行环境签 */
+.bm9-dl-env-strip{
+  display:flex;
+  align-items:center;
+  gap:7px;
+  flex-wrap:wrap;
+  padding:7px 10px;
+  border-radius:11px;
+  border:1px solid var(--bm7-line);
+  background:var(--bm7-surface-2);
+  min-width:0;
+}
+.bm9-dl-env-pill{
+  display:inline-flex !important;
+  align-items:center;
+  gap:6px;
+  padding:4px 10px !important;
+  border-radius:8px !important;
+  border:1px solid var(--bm7-line) !important;
+  background:var(--bm7-surface) !important;
+  color:var(--bm7-ink) !important;
+  font-size:12px !important;
+  line-height:1.35;
+  cursor:pointer;
+  max-width:100%;
+  min-width:0;
+  transition:border-color .14s ease, background .14s ease;
+}
+.bm9-dl-env-pill:hover{
+  border-color:var(--bm7-accent) !important;
+  background:var(--bm7-surface-3) !important;
+}
+.bm9-dl-env-pill-k{
+  color:var(--bm7-ink-3);
+  font-weight:600;
+  flex-shrink:0;
+}
+.bm9-dl-env-pill-v{
+  color:var(--bm7-ink);
+  font-weight:650;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+  max-width:240px;
+}
+.bm9-dl-env-pill-cap{
+  font-size:11px;
+  font-weight:650;
+  padding:1px 6px;
+  border-radius:999px;
+  background:color-mix(in srgb, var(--bm7-ok) 14%, transparent);
+  color:var(--bm7-ok);
+  flex-shrink:0;
+}
+.bm9-dl-env-pill-cap.is-tier2{
+  background:color-mix(in srgb, var(--bm7-gold) 15%, transparent);
+  color:var(--bm7-gold);
+}
+.bm9-dl-env-pill-cap.is-tier3{
+  background:color-mix(in srgb, var(--bm7-ink) 8%, transparent);
+  color:var(--bm7-ink-2);
+}
+.bm9-dl-override-pill{
+  display:inline-flex !important;
+  align-items:center;
+  gap:5px;
+  padding:4px 10px !important;
+  border-radius:999px !important;
+  font-size:12px !important;
+  font-weight:650;
+  line-height:1.3;
+  cursor:pointer;
+  margin-left:auto;
+  flex-shrink:0;
+  border:1px solid transparent !important;
+}
+.bm9-dl-override-pill.is-inherited{
+  background:color-mix(in srgb, var(--bm7-ink) 6%, transparent) !important;
+  color:var(--bm7-ink-2) !important;
+  cursor:default;
+}
+.bm9-dl-override-pill.is-custom{
+  background:color-mix(in srgb, #b87333 16%, var(--bm7-surface)) !important;
+  border-color:color-mix(in srgb, #b87333 48%, transparent) !important;
+  color:#b87333 !important;
+}
+.theme-dark .bm7-root[data-bm7-theme="follow"] .bm9-dl-override-pill.is-custom,
+.bm7-root[data-bm7-theme="cinema"] .bm9-dl-override-pill.is-custom{
+  color:#e2a264 !important;
+  background:rgba(226, 162, 100, 0.14) !important;
+  border-color:rgba(226, 162, 100, 0.42) !important;
+}
+.bm9-dl-override-pill.is-custom:hover{
+  background:color-mix(in srgb, #b87333 24%, var(--bm7-surface)) !important;
+}
+
+/* v0.9.9 动态口味快筛条 + Top 3 推荐片源卡 */
+.bm9-dl-facet-bar{
+  display:flex;
+  align-items:center;
+  gap:6px;
+  flex-wrap:wrap;
+  min-width:0;
+}
+.bm9-dl-facet-label{
+  font-size:12px;
+  font-weight:650;
+  color:var(--bm7-ink-3);
+  margin-right:2px;
+}
+.bm9-dl-facet-chip{
+  display:inline-flex !important;
+  align-items:center;
+  gap:5px;
+  padding:4px 10px !important;
+  border-radius:999px !important;
+  border:1px solid var(--bm7-line) !important;
+  background:var(--bm7-surface) !important;
+  color:var(--bm7-ink-2) !important;
+  font-size:12px !important;
+  font-weight:600;
+  line-height:1.3;
+  cursor:pointer;
+  transition:border-color .14s ease, background .14s ease, color .14s ease;
+}
+.bm9-dl-facet-chip:hover{
+  border-color:var(--bm7-accent) !important;
+  color:var(--bm7-ink) !important;
+}
+.bm9-dl-facet-chip.is-active{
+  background:var(--bm7-accent) !important;
+  border-color:var(--bm7-accent) !important;
+  color:var(--bm7-accent-ink) !important;
+}
+.bm9-dl-facet-cnt{
+  font-size:11.5px;
+  opacity:0.78;
+  font-variant-numeric:tabular-nums;
+}
+.bm9-dl-facet-clear{
+  border-style:dashed !important;
+  color:var(--bm7-accent) !important;
+}
+.bm9-dl-top3-grid{
+  display:grid;
+  grid-template-columns:repeat(3, minmax(0, 1fr));
+  gap:9px;
+  min-width:0;
+}
+.bm9-dl-top3-card{
+  cursor:pointer;
+  padding:10px 12px;
+  border-radius:11px;
+  border:1.5px solid var(--bm7-line);
+  background:var(--bm7-surface-2);
+  display:flex;
+  flex-direction:column;
+  gap:6px;
+  min-width:0;
+  transition:border-color .14s ease, background .14s ease, transform .14s ease;
+}
+.bm9-dl-top3-card:hover{
+  border-color:color-mix(in srgb, var(--bm7-accent) 55%, var(--bm7-line));
+  transform:translateY(-1px);
+}
+.bm9-dl-top3-card.is-active{
+  border-color:var(--bm7-accent);
+  background:color-mix(in srgb, var(--bm7-accent) 10%, var(--bm7-surface));
+}
+.bm9-dl-rank-badge{
+  font-size:11px;
+  font-weight:700;
+  padding:1px 7px;
+  border-radius:999px;
+  background:var(--bm7-accent-soft);
+  color:var(--bm7-accent);
+  flex-shrink:0;
+}
+.bm9-dl-rank-badge.is-bound{
+  background:color-mix(in srgb, var(--bm7-ok) 16%, transparent);
+  color:var(--bm7-ok);
+}
+.bm9-dl-rank-badge.is-pack{
+  background:color-mix(in srgb, var(--bm7-gold) 18%, transparent);
+  color:var(--bm7-gold);
+}
+.bm9-dl-more-streams-drawer{
+  margin-top:8px;
+  display:grid;
+  grid-template-columns:repeat(auto-fill, minmax(210px, 1fr));
+  gap:8px;
+  max-height:220px;
+  overflow-y:auto;
+  padding-right:2px;
+}
+.bm9-dl-action-bar{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+  flex-wrap:wrap;
+  padding:11px 14px;
+  border-radius:11px;
+  border:1px solid color-mix(in srgb, var(--bm7-accent) 26%, var(--bm7-line));
+  background:color-mix(in srgb, var(--bm7-accent) 6%, var(--bm7-surface-2));
+  min-width:0;
+}
+.bm9-dl-action-info{
+  display:flex;
+  flex-direction:column;
+  gap:2px;
+  min-width:0;
+  flex:1 1 240px;
+}
+.bm9-dl-action-title{
+  font-size:13px;
+  font-weight:750;
+  color:var(--bm7-ink);
+  word-break:break-word;
+}
+.bm9-dl-action-sub{
+  font-size:12px;
+  color:var(--bm7-ink-2);
+  line-height:1.4;
+}
+.bm9-dl-action-btns{
+  display:flex;
+  align-items:center;
+  gap:7px;
+  flex-wrap:wrap;
+  flex-shrink:0;
+}
+.bm9-dl-pop-form{
+  display:flex;
+  flex-direction:column;
+  gap:8px;
+  padding:6px 4px 2px;
+  border-top:1px dashed var(--bm7-line);
+  margin-top:4px;
+}
+.bm9-dl-pop-field-label{
+  font-size:11.5px;
+  font-weight:650;
+  color:var(--bm7-ink-2);
+}
+.bm9-dl-pop-row{
+  display:flex;
+  align-items:center;
+  gap:6px;
+  flex-wrap:wrap;
+}
+.bm9-dl-pop-row input{
+  flex:1 1 140px;
+  min-width:0;
+  height:30px;
+  padding:0 9px;
+  border-radius:7px;
+  border:1px solid var(--bm7-line);
+  background:var(--bm7-surface);
+  color:var(--bm7-ink);
+  font-size:12px;
+}
+
+/* 严格双模式隔离：杜绝旧版响应式 !important 规则将专业模式栏泄漏到快速模式 */
+.curator-download-modal[data-dl-view-mode="quick"] .curator-dl-env-box,
+.curator-download-modal[data-dl-view-mode="quick"] .curator-dl-rss-check-box,
+.curator-download-modal[data-dl-view-mode="quick"] .curator-dl-search-box{
+  display:none !important;
+}
+.curator-download-modal[data-dl-view-mode="pro"] .bm9-dl-env-host{
+  display:none !important;
+}
+
+@media (max-width: 720px){
+  .modal.curator-download-modal-shell{
+    width:calc(100vw - 16px) !important;
+    max-width:calc(100vw - 16px) !important;
+    padding:14px 12px !important;
+    box-sizing:border-box;
+  }
+  .bm9-dl-top3-grid{
+    grid-template-columns:minmax(0, 1fr);
+  }
+  .curator-dl-header.curator-dl-header-row{
+    flex-direction:column;
+    align-items:stretch;
+    gap:8px;
+    padding-right:28px;
+  }
+  .curator-dl-header-actions{
+    justify-content:flex-start;
+    flex-wrap:wrap;
+  }
+  .bm9-dl-override-pill{
+    margin-left:0;
+  }
+  .bm9-dl-env-pill-v{
+    max-width:165px;
+  }
+  .curator-dl-ep-row{
+    flex-direction:column;
+    align-items:stretch;
+    gap:6px;
+  }
+  .curator-dl-ep-actions-col{
+    justify-content:flex-end;
+    flex-wrap:wrap;
+  }
+}
+`;
+
+function ensureDownloadQuickStyles(ownerDoc) {
+  const doc = ownerDoc || (typeof document !== "undefined" ? document : null);
+  if (!doc || !doc.head) return;
+  if (!doc.getElementById("bangumi-score-dashboard-style") && !doc.getElementById("bm7-base-tokens-modal")) {
+    try {
+      const baseCss = require("./v07-styles-base.js");
+      if (typeof baseCss === "string" && baseCss) {
+        const baseEl = doc.createElement("style");
+        baseEl.id = "bm7-base-tokens-modal";
+        baseEl.textContent = baseCss;
+        doc.head.appendChild(baseEl);
+      }
+    } catch (_) {}
+  }
+  let el = doc.getElementById(DOWNLOAD_MODAL_V099_STYLE_ID);
+  if (!el) {
+    el = doc.createElement("style");
+    el.id = DOWNLOAD_MODAL_V099_STYLE_ID;
+    doc.head.appendChild(el);
+  }
+  if (el.textContent !== DOWNLOAD_MODAL_V099_CSS) {
+    el.textContent = DOWNLOAD_MODAL_V099_CSS;
+  }
+}
+
+function getShortFolderLabel(rawPath, fallback = "未设目录") {
+  const clean = String(rawPath || "").trim().replace(/[\\/]+$/, "");
+  if (!clean || clean === "无") return fallback;
+  const parts = clean.split(/[\\/]/).filter(Boolean);
+  if (parts.length <= 2) return clean;
+  return `…/${parts.slice(-2).join("/")}`;
+}
+
+function formatEpRangeBadge(episodes) {
+  const nums = (Array.isArray(episodes) ? episodes : [])
+    .map((e) => Number(e?.episode))
+    .filter((n) => Number.isFinite(n))
+    .sort((a, b) => a - b);
+  if (nums.length === 0) return "";
+  const pad = (n) => String(n).padStart(2, "0");
+  if (nums.length === 1) return `EP${pad(nums[0])}`;
+  return `EP${pad(nums[0])}–${pad(nums[nums.length - 1])}`;
+}
+
 /**
- * 打开「下载与自动追更」弹窗
+ * 诚实计算快速模式主行动栏的投递目标、按钮文案与合集归属拆分：
+ * - 强约束 1：仅当合集包归属于当前选中字幕组（ownPacks）时，才在当前字幕组行动栏主推合集包，严禁跨组串流；
+ * - 强约束 2：按钮文案与 primaryTargets 必须 100% 严格一致（展示「下载全部 X 集」时，投递目标严格为 currentEpisodes）。
+ */
+function resolveQuickPrimaryActionPlan({
+  activeStream = null,
+  currentEpisodes = [],
+  currentPacks = [],
+  fallbackBroadPacks = [],
+  currentUnnumbered = [],
+  unwatchedMissing = [],
+  activeDlId = "magnet_copy"
+} = {}) {
+  const eps = Array.isArray(currentEpisodes) ? currentEpisodes : [];
+  const unwatched = Array.isArray(unwatchedMissing) ? unwatchedMissing : [];
+  const rawPacks = Array.isArray(currentPacks) ? currentPacks : [];
+  const broadPacks = Array.isArray(fallbackBroadPacks) ? fallbackBroadPacks : [];
+  const unnumbered = Array.isArray(currentUnnumbered) ? currentUnnumbered : [];
+
+  const activeGroup = String(activeStream?.group || "").trim();
+  const isOwnedByActiveGroup = (p) =>
+    !activeGroup || !p?.group || String(p.group).trim() === activeGroup;
+
+  const ownPacks = rawPacks.filter(isOwnedByActiveGroup);
+  const crossGroupPacks = rawPacks.filter((p) => !isOwnedByActiveGroup(p));
+  const externalPacks = [];
+  const seenExternal = new Set();
+  for (const p of [...crossGroupPacks, ...(ownPacks.length === 0 ? broadPacks : [])]) {
+    if (!p) continue;
+    const dedupKey = p.infoHash || p.magnetUrl || p.title || "";
+    if (dedupKey && seenExternal.has(dedupKey)) continue;
+    if (dedupKey) seenExternal.add(dedupKey);
+    externalPacks.push(p);
+  }
+
+  const dlMeta = downloaderAdapters.getDownloaderMeta(activeDlId);
+  const preferOwnPackPrimary =
+    ownPacks.length > 0 &&
+    (eps.length === 0 || (Boolean(activeStream?._highlightPack) && unwatched.length === 0));
+
+  let primaryTargets = [];
+  let primaryKind = "empty"; // own_pack | unwatched_episodes | all_episodes | external_pack | unnumbered
+  let isPack = false;
+  let epRangeText = "";
+  let primaryPackSize = "";
+
+  if (preferOwnPackPrimary) {
+    primaryTargets = [ownPacks[0]];
+    primaryKind = "own_pack";
+    isPack = true;
+    primaryPackSize = String(ownPacks[0]?.size || "").trim();
+  } else if (unwatched.length > 0) {
+    primaryTargets = unwatched;
+    primaryKind = "unwatched_episodes";
+    isPack = false;
+    epRangeText = formatEpRangeBadge(unwatched);
+  } else if (eps.length > 0) {
+    // 诚实契约：展示「下载全部 X 集」时，投递目标严格等于全部单集列表 eps，绝不偷换为合集包
+    primaryTargets = eps;
+    primaryKind = "all_episodes";
+    isPack = false;
+  } else if (externalPacks.length > 0) {
+    primaryTargets = [externalPacks[0]];
+    primaryKind = "external_pack";
+    isPack = true;
+    primaryPackSize = String(externalPacks[0]?.size || "").trim();
+  } else if (unnumbered.length > 0) {
+    primaryTargets = [unnumbered[0]];
+    primaryKind = "unnumbered";
+    isPack = false;
+  }
+
+  const actionCopy = downloaderAdapters.getDownloaderActionCopy(activeDlId, {
+    count: primaryTargets.length,
+    isPack,
+    packSizeText: primaryPackSize,
+    epRangeText
+  });
+
+  let ctaLabel = actionCopy.batchLabel;
+  if (primaryKind === "all_episodes") {
+    ctaLabel =
+      dlMeta.tier === 3
+        ? `复制全部 ${eps.length} 集磁力`
+        : dlMeta.tier === 2
+        ? `唤起下载全部 ${eps.length} 集（自动复制路径）`
+        : `下载全部 ${eps.length} 集`;
+  } else if (primaryKind === "external_pack") {
+    const extGroup = String(externalPacks[0]?.group || "").trim();
+    const sizeSuffix = primaryPackSize ? ` (${primaryPackSize})` : "";
+    const groupPrefix = extGroup ? `${extGroup} ` : "全站";
+    ctaLabel =
+      dlMeta.tier === 3
+        ? `复制${groupPrefix}全集包磁力${sizeSuffix}`
+        : dlMeta.tier === 2
+        ? `唤起下载${groupPrefix}全集包${sizeSuffix}`
+        : `下载${groupPrefix}全集包${sizeSuffix}`;
+  }
+
+  return {
+    ownPacks,
+    externalPacks,
+    primaryTargets,
+    primaryKind,
+    isPack,
+    ctaLabel,
+    actionCopy,
+    dlMeta
+  };
+}
+
+/**
+ * 打开「下载与自动追更」弹窗（单实例双模式：快速模式片源点映单 ⇄ 专业模式）
  */
 function openAnimeDownloadModal(plugin, item, onUpdated) {
   const ModalClass = globalThis.__BangumiManagerModal;
@@ -5421,6 +5977,23 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
       this.isMobileMode = isMobileDownloadEnv();
       this._searchSeq = 0;
       this._lastFocusRefreshTs = 0;
+
+      // v0.9.9 统一双模式状态与并发探测状态
+      const initialPrefs = preferenceCascade.resolveAnimePreferences(plugin, item);
+      this.viewMode = initialPrefs.effective.downloadUiMode === "pro" ? "pro" : "quick";
+      this.detectedDownloaders = [];
+      this.isDetectingDownloaders = false;
+      this.quickFacets = { lang: "", resolution: "", container: "" };
+      this.quickStreamsExpanded = false;
+      this.setupDraftDownloaderId = "";
+      this.setupDraftRoot = String(plugin?.settings?.localAnimeRoot || "").trim();
+      this.setupDraftRpcUrl = downloaderAdapters.getEffectiveAria2RpcUrl(plugin);
+      this.setupDraftRpcSecret = String(plugin?.settings?.aria2RpcSecret || "");
+      this.setupDraftQbUrl = downloaderAdapters.getEffectiveQbWebUiUrl(plugin);
+      this.setupDraftQbUser = String(plugin?.settings?.qbWebUiUsername || "");
+      this.setupDraftQbPass = String(plugin?.settings?.qbWebUiPassword || "");
+      this.setupTestResult = null;
+
       this._onWindowFocus = () => {
         if (!this.modalEl || !this.modalEl.isConnected || this.isMobileMode) return;
         const now = Date.now();
@@ -5430,8 +6003,37 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
       };
     }
 
+    applyThemeChrome() {
+      const ownerDoc = this.modalEl?.ownerDocument || document;
+      ensureDownloadQuickStyles(ownerDoc);
+      const appearance = v07Themes.normalizeAppearance(this.plugin?.settings?.archiveAppearance);
+      const domRoot = ownerDoc.querySelector(".bm7-root") || document.querySelector(".bm7-root");
+      const activeTheme = appearance.theme || (domRoot && domRoot.getAttribute("data-bm7-theme")) || "follow";
+      const activeMotion = (appearance.motion ? "on" : "off") || (domRoot && domRoot.getAttribute("data-bm7-motion")) || "off";
+      const activeTier =
+        appearance.motionLevel ||
+        (domRoot && domRoot.getAttribute("data-bm7-motion-tier")) ||
+        (activeMotion === "off" ? "off" : "full");
+      this.modalEl.classList.add("bm7-root", "curator-download-modal-shell");
+      this.modalEl.setAttribute("data-bm7-theme", activeTheme);
+      this.modalEl.setAttribute("data-bm7-motion", activeMotion);
+      this.modalEl.setAttribute("data-bm7-motion-tier", activeTier);
+    }
+
+    getResolvedPrefs() {
+      return preferenceCascade.resolveAnimePreferences(this.plugin, this.item);
+    }
+
+    getActiveDownloaderId() {
+      return downloaderAdapters.resolveActiveDownloaderId(
+        this.plugin,
+        this.item,
+        this.detectedDownloaders
+      );
+    }
+
     onOpen() {
-      this.modalEl.addClass("curator-download-modal-shell");
+      this.applyThemeChrome();
       if (this.isMobileMode) {
         this.modalEl.addClass("is-mobile-download-modal");
         this.modalEl.style.width = "100%";
@@ -5447,13 +6049,77 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
       }
       this.renderShell();
 
+      // 并发执行：后台探测本机下载工具 + 漫猫/蜜柑片源检索，互不阻塞
+      this.runConcurrentDownloaderDetection();
       if (this.plugin.settings.enableComicatIntegration !== false && (this.broadKeyword || this.currentKeyword)) {
         this.performSearch(this.currentKeyword || this.broadKeyword, { isInitial: true });
       }
     }
 
+    async runConcurrentDownloaderDetection() {
+      if (this.isDetectingDownloaders) return;
+      this.isDetectingDownloaders = true;
+      try {
+        const list = await downloaderAdapters.detectAllDownloaders(this.plugin, { probeNetwork: !this.isMobileMode });
+        if (!this.modalEl || !this.modalEl.isConnected) return;
+        this.detectedDownloaders = Array.isArray(list) ? list : [];
+        if (!this.setupDraftDownloaderId) {
+          const rec = this.detectedDownloaders.find((d) => d.recommended) || this.detectedDownloaders[0];
+          this.setupDraftDownloaderId = rec ? rec.id : "magnet_copy";
+        }
+        this.renderQuickSetupCard();
+        this.renderQuickEnvBar();
+        if (this.viewMode === "pro") this.renderEnvStatus();
+        this.renderResultsMount();
+      } catch (_) {
+      } finally {
+        this.isDetectingDownloaders = false;
+      }
+    }
+
+    switchViewMode(nextMode) {
+      const target = nextMode === "pro" ? "pro" : "quick";
+      if (this.viewMode === target) return;
+      this.viewMode = target;
+      this.syncModeVisibility();
+      this.renderQuickSetupCard();
+      this.renderQuickEnvBar();
+      if (this.viewMode === "pro") {
+        this.renderEnvStatus();
+        this.renderAutoFollowBar();
+        this.renderCandidateChipsRow();
+      }
+      // 零网络重请求：直接基于已有 broadDataset 瞬间切换展示
+      this.renderResultsMount();
+    }
+
+    syncModeVisibility() {
+      const isPro = this.viewMode === "pro";
+      if (this.contentEl) {
+        this.contentEl.dataset.dlViewMode = this.viewMode;
+      }
+      if (this.modeToggleBtn) {
+        v07Core.setBtnIconLabel(
+          this.modeToggleBtn,
+          "swap",
+          isPro ? "快速模式" : "专业模式",
+          13
+        );
+        this.modeToggleBtn.title = isPro
+          ? "切回清爽单屏「片源点映单」（不重新请求网络）"
+          : "展开自定义关键词、字幕组全表、多页翻扫与重集诊断（不重新请求网络）";
+      }
+      if (this.quickEnvBox) this.quickEnvBox.style.display = isPro ? "none" : "";
+      if (this.envBox) this.envBox.style.display = isPro ? "" : "none";
+      if (this.autoFollowBox) this.autoFollowBox.style.display = isPro && !this.isMobileMode ? "" : "none";
+      if (this.searchBox) this.searchBox.style.display = isPro ? "" : "none";
+    }
+
     onClose() {
       this._searchSeq += 1;
+      if (this.plugin && this.plugin._activeDownloadModal === this) {
+        this.plugin._activeDownloadModal = null;
+      }
       if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
         window.removeEventListener("focus", this._onWindowFocus);
       }
@@ -5510,8 +6176,12 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
         if (!this.modalEl || !this.modalEl.isConnected) return;
 
         this.renderHeaderMeta();
-        this.renderEnvStatus();
-        this.renderAutoFollowBar();
+        this.renderQuickSetupCard();
+        this.renderQuickEnvBar();
+        if (this.viewMode === "pro") {
+          this.renderEnvStatus();
+          this.renderAutoFollowBar();
+        }
         this.renderResultsMount();
 
         if (showNotice && (this.errorMessage || (this.broadStreams.length === 0 && !this.isLoading))) {
@@ -5665,6 +6335,14 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
       this.renderHeaderMeta();
 
       const headerActions = header.createDiv("curator-dl-header-actions");
+      this.modeToggleBtn = headerActions.createEl("button", {
+        cls: "curator-dl-btn"
+      });
+      this.modeToggleBtn.dataset.dlAction = "toggle-view-mode";
+      this.modeToggleBtn.onclick = () => {
+        this.switchViewMode(this.viewMode === "pro" ? "quick" : "pro");
+      };
+
       this.refreshTopBtn = headerActions.createEl("button", {
         cls: "curator-dl-btn curator-dl-refresh-top-btn"
       });
@@ -5677,7 +6355,7 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
       this.refreshTopBtn.dataset.dlAction = "refresh-all-status";
       this.refreshTopBtn.title = this.isMobileMode
         ? "重新检索最新剧集磁力列表"
-        : "重新扫描本地番剧文件夹，同步更新已有集数、待下载缺失集数、qBittorrent 与追更状态";
+        : "重新扫描本地番剧文件夹，同步更新已有集数、待下载缺失集数、下载器与追更状态";
       this.refreshTopBtn.onclick = async () => {
         if (this.isMobileMode) {
           const kw = this.keywordInput?.value?.trim() || this.currentKeyword || this.broadKeyword;
@@ -5689,16 +6367,25 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
         await this.refreshAllStates({ showNotice: true });
       };
 
-      // 2. 本地文件夹与 qBittorrent 环境卡片（移动端改为简洁磁力指引）
+      // 1.5 首航 3 秒定调卡（仅桌面端首次未完成时温和展开一次）
+      this.quickSetupBox = contentEl.createDiv("bm9-dl-setup-host");
+      this.renderQuickSetupCard();
+
+      // 1.8 常态快速模式 · 顶栏单行环境签
+      this.quickEnvBox = contentEl.createDiv("bm9-dl-env-host");
+      this.renderQuickEnvBar();
+
+      // 2. 专业模式：本地文件夹与下载器环境卡片
       this.envBox = contentEl.createDiv("curator-dl-env-box");
       this.renderEnvStatus();
 
-      // 2.5 自动追更状态与控制栏（桌面端显示，一键暂停/恢复/取消追更或管理全部追更）
+      // 2.5 专业模式：自动追更状态与控制栏
       this.autoFollowBox = contentEl.createDiv("curator-dl-rss-check-box");
       this.renderAutoFollowBar();
 
-      // 3. 搜索与快捷跳转控制栏
+      // 3. 专业模式：搜索与快捷跳转控制栏
       const searchBox = contentEl.createDiv("curator-dl-search-box");
+      this.searchBox = searchBox;
       const searchRow = searchBox.createDiv("curator-dl-search-row");
 
       this.keywordInput = searchRow.createEl("input", {
@@ -5775,12 +6462,582 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
 
       // 4. 主内容挂载区
       this.resultsMount = contentEl.createDiv("curator-dl-results-mount");
+      this.syncModeVisibility();
       this.renderResultsMount();
+    }
+
+    renderQuickSetupCard() {
+      if (!this.quickSetupBox) return;
+      this.quickSetupBox.empty();
+      if (this.isMobileMode || this.plugin?.settings?.downloadQuickSetupCompleted === true) {
+        this.quickSetupBox.style.display = "none";
+        return;
+      }
+      this.quickSetupBox.style.display = "";
+
+      const card = this.quickSetupBox.createDiv("bm9-dl-setup-card");
+      card.dataset.dlUi = "quick-setup-card";
+
+      const head = card.createDiv("bm9-dl-setup-head");
+      const titleWrap = head.createDiv();
+      const h3 = titleWrap.createDiv("bm9-dl-setup-title");
+      h3.appendChild(v07Core.icon("sparkles", 15));
+      h3.createSpan({ text: "首次使用 · 3 秒选定常用下载方式" });
+      titleWrap.createDiv({
+        cls: "bm9-dl-setup-sub",
+        text: "选好一次后会作为全局默认记住，以后点开直接选片源开下；单部番剧随时可独立微调。"
+      });
+
+      const list =
+        this.detectedDownloaders.length > 0
+          ? this.detectedDownloaders
+          : downloaderAdapters.DOWNLOADER_CATALOG.map((m) => ({
+              ...m,
+              installed: false,
+              recommended: m.id === "qb_cli",
+              statusLabel: "正在探测本机…"
+            }));
+
+      const chosenId = this.setupDraftDownloaderId || this.getActiveDownloaderId();
+      const setupGrid = card.createDiv("bm9-dl-setup-grid");
+      const setupIds = ["qb_cli", "aria2_rpc", "qb_webui", "bitcomet", "thunder", "magnet_copy"];
+      for (const id of setupIds) {
+        const entry = list.find((d) => d.id === id) || downloaderAdapters.getDownloaderMeta(id);
+        if (!entry) continue;
+        const btn = setupGrid.createEl("button", {
+          cls: `bm9-dl-setup-dl-card ${chosenId === entry.id ? "is-selected" : ""}`,
+          attr: { type: "button" }
+        });
+        btn.dataset.setupDl = entry.id;
+        const top = btn.createDiv("bm9-dl-setup-dl-top");
+        top.createSpan({ cls: "bm9-dl-setup-dl-name", text: entry.shortName || entry.name });
+        top.createSpan({
+          cls: `bm9-dl-tier-tag ${entry.tier === 1 ? "is-tier1" : entry.tier === 2 ? "is-tier2" : ""}`,
+          text: entry.tierBadge
+        });
+        btn.createDiv({
+          cls: `bm9-dl-setup-dl-status ${entry.installed || entry.running ? "is-hit" : ""}`,
+          text: entry.statusLabel || entry.desc
+        });
+        btn.onclick = () => {
+          this.setupDraftDownloaderId = entry.id;
+          this.setupTestResult = null;
+          this.renderQuickSetupCard();
+        };
+      }
+
+      if (chosenId === "aria2_rpc") {
+        const rpcRow = card.createDiv("bm9-dl-setup-row");
+        const motrixPresetBtn = rpcRow.createEl("button", {
+          cls: `curator-dl-mini-btn ${/:16800\b/.test(this.setupDraftRpcUrl) ? "is-accent" : ""}`,
+          text: "Motrix (16800)"
+        });
+        motrixPresetBtn.onclick = () => {
+          this.setupDraftRpcUrl = downloaderAdapters.ARIA2_PRESETS.motrix.url;
+          this.renderQuickSetupCard();
+        };
+        const aria2PresetBtn = rpcRow.createEl("button", {
+          cls: `curator-dl-mini-btn ${/:6800\b/.test(this.setupDraftRpcUrl) ? "is-accent" : ""}`,
+          text: "Aria2 (6800)"
+        });
+        aria2PresetBtn.onclick = () => {
+          this.setupDraftRpcUrl = downloaderAdapters.ARIA2_PRESETS.aria2.url;
+          this.renderQuickSetupCard();
+        };
+        const urlInput = rpcRow.createEl("input", {
+          type: "text",
+          cls: "bm9-dl-input",
+          placeholder: "http://127.0.0.1:16800/jsonrpc"
+        });
+        urlInput.value = this.setupDraftRpcUrl;
+        urlInput.oninput = () => {
+          this.setupDraftRpcUrl = urlInput.value.trim();
+        };
+        const secInput = rpcRow.createEl("input", {
+          type: "password",
+          cls: "bm9-dl-input",
+          placeholder: "RPC 密钥（无密码可留空）"
+        });
+        secInput.style.flex = "0 1 180px";
+        secInput.value = this.setupDraftRpcSecret;
+        secInput.oninput = () => {
+          this.setupDraftRpcSecret = secInput.value.trim();
+        };
+        const testBtn = rpcRow.createEl("button", {
+          cls: "curator-dl-mini-btn",
+          text: "测试连接"
+        });
+        testBtn.onclick = async () => {
+          testBtn.disabled = true;
+          testBtn.textContent = "测试中…";
+          this.setupTestResult = await downloaderAdapters.testDownloaderConnection(this.plugin, "aria2_rpc", {
+            url: this.setupDraftRpcUrl,
+            secret: this.setupDraftRpcSecret
+          });
+          this.renderQuickSetupCard();
+        };
+      } else if (chosenId === "qb_webui") {
+        const qbRow = card.createDiv("bm9-dl-setup-row");
+        const urlInput = qbRow.createEl("input", {
+          type: "text",
+          cls: "bm9-dl-input",
+          placeholder: "http://127.0.0.1:8080"
+        });
+        urlInput.value = this.setupDraftQbUrl;
+        urlInput.oninput = () => {
+          this.setupDraftQbUrl = urlInput.value.trim();
+        };
+        const userInput = qbRow.createEl("input", {
+          type: "text",
+          cls: "bm9-dl-input",
+          placeholder: "用户名（本地免密可留空）"
+        });
+        userInput.style.flex = "0 1 150px";
+        userInput.value = this.setupDraftQbUser;
+        userInput.oninput = () => {
+          this.setupDraftQbUser = userInput.value.trim();
+        };
+        const passInput = qbRow.createEl("input", {
+          type: "password",
+          cls: "bm9-dl-input",
+          placeholder: "密码（可选）"
+        });
+        passInput.style.flex = "0 1 130px";
+        passInput.value = this.setupDraftQbPass;
+        passInput.oninput = () => {
+          this.setupDraftQbPass = passInput.value;
+        };
+        const testBtn = qbRow.createEl("button", {
+          cls: "curator-dl-mini-btn",
+          text: "测试连接"
+        });
+        testBtn.onclick = async () => {
+          testBtn.disabled = true;
+          testBtn.textContent = "测试中…";
+          this.setupTestResult = await downloaderAdapters.testDownloaderConnection(this.plugin, "qb_webui", {
+            url: this.setupDraftQbUrl,
+            username: this.setupDraftQbUser,
+            password: this.setupDraftQbPass
+          });
+          this.renderQuickSetupCard();
+        };
+      }
+
+      if (this.setupTestResult && this.setupTestResult.message) {
+        card.createDiv({
+          cls: `bm9-dl-setup-test-msg ${this.setupTestResult.ok ? "is-ok" : "is-err"}`,
+          text: this.setupTestResult.message
+        });
+      }
+
+      if (chosenId !== "magnet_copy") {
+        const rootRow = card.createDiv("bm9-dl-setup-row");
+        rootRow.createSpan({
+          cls: "bm9-dl-pop-field-label",
+          text: "番剧默认保存根目录："
+        });
+        const rootInp = rootRow.createEl("input", {
+          type: "text",
+          cls: "bm9-dl-input",
+          placeholder: "如 D:\\Anime（自动按 年份/番季/番名 建子文件夹）"
+        });
+        rootInp.value = this.setupDraftRoot;
+        rootInp.oninput = () => {
+          this.setupDraftRoot = rootInp.value.trim();
+        };
+        const pickBtn = rootRow.createEl("button", {
+          cls: "curator-dl-mini-btn"
+        });
+        v07Core.setBtnIconLabel(pickBtn, "folder", "选择文件夹…", 13);
+        pickBtn.onclick = async () => {
+          pickBtn.disabled = true;
+          const picked = await pickNativeFolderOnDesktop({
+            title: "选择默认番剧保存根目录",
+            initialDir: this.setupDraftRoot || ""
+          });
+          pickBtn.disabled = false;
+          if (picked) {
+            this.setupDraftRoot = picked;
+            this.renderQuickSetupCard();
+          }
+        };
+      }
+
+      const foot = card.createDiv("bm9-dl-setup-footer");
+      foot.createSpan({
+        cls: "bm9-dl-setup-test-msg",
+        text: "下方片源已在后台同步拉取，选好即可直接开下。"
+      });
+      const footBtns = foot.createDiv("bm9-dl-action-btns");
+      const laterBtn = footBtns.createEl("button", {
+        cls: "curator-dl-mini-btn is-subtle",
+        text: "稍后再设"
+      });
+      laterBtn.dataset.dlAction = "setup-later";
+      laterBtn.onclick = async () => {
+        this.plugin.settings.downloadQuickSetupCompleted = true;
+        await this.plugin.saveSettings?.();
+        this.renderQuickSetupCard();
+        this.renderQuickEnvBar();
+      };
+      const saveBtn = footBtns.createEl("button", {
+        cls: "curator-dl-btn is-primary",
+        text: "保存并开始使用"
+      });
+      saveBtn.dataset.dlAction = "setup-save";
+      saveBtn.onclick = async () => {
+        this.plugin.settings.defaultDownloaderId = chosenId;
+        if (this.setupDraftRoot) {
+          this.plugin.settings.localAnimeRoot = this.setupDraftRoot;
+        }
+        if (chosenId === "aria2_rpc") {
+          this.plugin.settings.aria2RpcUrl = this.setupDraftRpcUrl || downloaderAdapters.ARIA2_PRESETS.motrix.url;
+          this.plugin.settings.aria2RpcSecret = this.setupDraftRpcSecret;
+          this.plugin.settings.aria2RpcPreset = /:6800\b/.test(this.plugin.settings.aria2RpcUrl)
+            ? "aria2"
+            : /:16800\b/.test(this.plugin.settings.aria2RpcUrl)
+            ? "motrix"
+            : "custom";
+        } else if (chosenId === "qb_webui") {
+          this.plugin.settings.qbWebUiUrl = this.setupDraftQbUrl || "http://127.0.0.1:8080";
+          this.plugin.settings.qbWebUiUsername = this.setupDraftQbUser;
+          this.plugin.settings.qbWebUiPassword = this.setupDraftQbPass;
+        }
+        this.plugin.settings.downloadQuickSetupCompleted = true;
+        await this.plugin.saveSettings?.();
+        if (NoticeClass) {
+          const meta = downloaderAdapters.getDownloaderMeta(chosenId);
+          new NoticeClass(`已设为默认下载方式：${meta.name}（${meta.tierBadge}）`, 3200);
+        }
+        this.renderQuickSetupCard();
+        this.renderQuickEnvBar();
+        this.renderResultsMount();
+      };
+    }
+
+    renderQuickEnvBar() {
+      if (!this.quickEnvBox) return;
+      this.quickEnvBox.empty();
+      if (this.viewMode === "pro") {
+        this.quickEnvBox.style.display = "none";
+        return;
+      }
+      this.quickEnvBox.style.display = "";
+
+      const strip = this.quickEnvBox.createDiv("bm9-dl-env-strip");
+      strip.dataset.dlUi = "quick-env-strip";
+      const prefs = this.getResolvedPrefs();
+      const activeDlId = this.getActiveDownloaderId();
+      const dlMeta = downloaderAdapters.getDownloaderMeta(activeDlId);
+
+      // 1) 保存目录微签（桌面端展示）
+      if (!this.isMobileMode) {
+        const rawFolder = prefs.effective.saveFolder || this.item?.downloadPath || "";
+        const folderShort = getShortFolderLabel(rawFolder, "尚未设置保存目录");
+        const folderBtn = strip.createEl("button", {
+          cls: "bm9-dl-env-pill",
+          attr: { type: "button", title: rawFolder || "点击设置本番保存目录或管理本地视频关联" }
+        });
+        folderBtn.dataset.dlAction = "quick-folder-pill";
+        folderBtn.appendChild(v07Core.icon("folder", 13));
+        folderBtn.createSpan({ cls: "bm9-dl-env-pill-k", text: "保存目录" });
+        folderBtn.createSpan({ cls: "bm9-dl-env-pill-v", text: folderShort });
+        folderBtn.appendChild(v07Core.icon("chevronDown", 12));
+        folderBtn.onclick = (ev) => {
+          ev.stopPropagation();
+          this.openSaveFolderPopover(folderBtn);
+        };
+      }
+
+      // 2) 下载方式微签
+      const dlBtn = strip.createEl("button", {
+        cls: "bm9-dl-env-pill",
+        attr: { type: "button", title: `${dlMeta.name}：${dlMeta.desc}` }
+      });
+      dlBtn.dataset.dlAction = "quick-downloader-pill";
+      dlBtn.appendChild(v07Core.icon(dlMeta.tier === 3 ? "magnet" : "download", 13));
+      dlBtn.createSpan({ cls: "bm9-dl-env-pill-k", text: "下载方式" });
+      dlBtn.createSpan({ cls: "bm9-dl-env-pill-v", text: dlMeta.shortName });
+      dlBtn.createSpan({
+        cls: `bm9-dl-env-pill-cap ${dlMeta.tier === 2 ? "is-tier2" : dlMeta.tier === 3 ? "is-tier3" : ""}`,
+        text: dlMeta.tierBadge
+      });
+      dlBtn.appendChild(v07Core.icon("chevronDown", 12));
+      dlBtn.onclick = (ev) => {
+        ev.stopPropagation();
+        this.openDownloaderPopover(dlBtn);
+      };
+
+      // 3) 「继承全局」或铜色「本番独立设置 ↺」微签
+      const overrideBtn = strip.createEl("button", {
+        cls: `bm9-dl-override-pill ${prefs.badge.isCustom ? "is-custom" : "is-inherited"}`,
+        attr: { type: "button", title: prefs.badge.tooltip }
+      });
+      overrideBtn.dataset.dlAction = prefs.badge.isCustom ? "reset-anime-override" : "inherited-global";
+      if (prefs.badge.isCustom) {
+        overrideBtn.createSpan({ text: "本番独立设置" });
+        overrideBtn.appendChild(v07Core.icon("reset", 12));
+        overrideBtn.onclick = async () => {
+          await preferenceCascade.resetAnimeOverrides(this.plugin, this.item);
+          // 若笔记内路径不同于全局推算目录且存在全局根目录，提示用户可选择恢复
+          if (NoticeClass) {
+            new NoticeClass(`《${this.item?.name || "本番"}》已恢复跟随全局默认设置`, 3000);
+          }
+          this.renderQuickEnvBar();
+          this.renderResultsMount();
+        };
+      } else {
+        overrideBtn.createSpan({ text: "继承全局" });
+      }
+    }
+
+    openSaveFolderPopover(anchorBtn) {
+      const prefs = this.getResolvedPrefs();
+      const rawFolder = prefs.effective.saveFolder || (this.item?.downloadPath && this.item.downloadPath !== "无" ? this.item.downloadPath : "");
+      const folderExists = Boolean(rawFolder && fs.existsSync(rawFolder));
+
+      v07Core.popover(
+        anchorBtn,
+        (box, close) => {
+          if (rawFolder) {
+            box.createDiv({
+              cls: "bm7-pop-note",
+              text: `当前目录：${rawFolder}`
+            });
+          }
+          const addItem = (iconName, label, fn) => {
+            const b = box.createEl("button", { cls: "bm7-menu-item", attr: { type: "button" } });
+            b.appendChild(v07Core.icon(iconName, 14));
+            b.createSpan({ text: label });
+            b.onclick = async () => {
+              close();
+              await fn();
+            };
+          };
+          addItem("folder", "为本番另选保存目录…", async () => {
+            const picked = await pickNativeFolderOnDesktop({
+              title: `为《${this.item?.name || "番剧"}》选择独立保存目录`,
+              initialDir: rawFolder || String(this.plugin?.settings?.localAnimeRoot || "")
+            });
+            if (!picked) return;
+            await preferenceCascade.setAnimePreferenceOverride(this.plugin, this.item, { saveFolder: picked });
+            await ensureAnimeLocalDownloadFolder(this.plugin, this.item, true, picked);
+            if (NoticeClass) new NoticeClass(`已为《${this.item?.name}》单独指定保存目录`, 3200);
+            await this.refreshAllStates({ showNotice: false });
+          });
+          if (folderExists) {
+            addItem("external", "打开本地文件夹", async () => {
+              await noteUtils.openLocalPathSafely(rawFolder);
+            });
+          } else {
+            addItem("plus", "按当前路径立即建文件夹", async () => {
+              const res = await ensureAnimeLocalDownloadFolder(this.plugin, this.item, true, rawFolder);
+              if (NoticeClass) {
+                new NoticeClass(res.ok ? `已创建目录：${res.targetPath}` : `创建失败：${res.error || "请检查默认根目录"}`, 3600);
+              }
+              await this.refreshAllStates({ showNotice: false });
+            });
+          }
+          if (typeof this.plugin?.openLocalMediaLinkerModal === "function") {
+            addItem("film", "管理本地视频关联（不移动原文件）…", () => {
+              this.plugin.openLocalMediaLinkerModal(this.item, {
+                onUpdated: () => this.refreshAllStates({ showNotice: false })
+              });
+            });
+          }
+          if (folderExists) {
+            addItem("cloud", "从网盘默认目录移入本番视频", async () => {
+              const res = await collectEpisodesFromCloudDriveFolders(this.plugin, this.item);
+              if (NoticeClass) {
+                new NoticeClass(
+                  res.movedFiles?.length > 0
+                    ? `已移入 ${res.movedFiles.length} 个视频文件至本番目录`
+                    : "未在常见网盘下载目录中发现待移入的同名视频",
+                  3600
+                );
+              }
+              await this.refreshAllStates({ showNotice: false });
+            });
+          }
+          if (prefs.overriddenFields.includes("saveFolder")) {
+            addItem("reset", "恢复跟随全局目录规则", async () => {
+              await preferenceCascade.setAnimePreferenceOverride(this.plugin, this.item, { saveFolder: null });
+              const globalDir = preferenceCascade.computeDefaultGlobalSaveFolder(this.plugin, this.item);
+              if (globalDir) {
+                await ensureAnimeLocalDownloadFolder(this.plugin, this.item, false, globalDir);
+              }
+              await this.refreshAllStates({ showNotice: false });
+            });
+          }
+        },
+        { width: 310, title: "保存目录与本地关联" }
+      );
+    }
+
+    openDownloaderPopover(anchorBtn) {
+      const activeId = this.getActiveDownloaderId();
+      const detectedMap = new Map(this.detectedDownloaders.map((d) => [d.id, d]));
+
+      v07Core.popover(
+        anchorBtn,
+        (box, close) => {
+          let applyScope = "anime"; // anime | global
+          const scopeWrap = box.createDiv("bm9-dl-pop-row");
+          scopeWrap.style.marginBottom = "6px";
+          const seg = v07Core.segmented(
+            [
+              { value: "anime", label: "仅对本番生效" },
+              { value: "global", label: "设为全局默认" }
+            ],
+            applyScope,
+            (val) => {
+              applyScope = val;
+            }
+          );
+          seg.classList.add("is-small");
+          scopeWrap.appendChild(seg);
+
+          const listEl = box.createDiv();
+          listEl.style.cssText = "display:flex;flex-direction:column;gap:3px;";
+          const configSlot = box.createDiv();
+
+          const chooseAdapter = async (id) => {
+            if (applyScope === "global") {
+              this.plugin.settings.defaultDownloaderId = id;
+              await preferenceCascade.setAnimePreferenceOverride(this.plugin, this.item, { downloaderId: null }, { save: false });
+              await this.plugin.saveSettings?.();
+            } else {
+              await preferenceCascade.setAnimePreferenceOverride(this.plugin, this.item, { downloaderId: id });
+            }
+            this.renderQuickEnvBar();
+            this.renderResultsMount();
+            if (id === "aria2_rpc" || id === "qb_webui") {
+              paintInlineRpcConfig(id);
+            } else {
+              close();
+            }
+          };
+
+          const paintInlineRpcConfig = (id) => {
+            configSlot.empty();
+            if (id !== "aria2_rpc" && id !== "qb_webui") return;
+            const form = configSlot.createDiv("bm9-dl-pop-form");
+            if (id === "aria2_rpc") {
+              form.createDiv({ cls: "bm9-dl-pop-field-label", text: "Motrix / Aria2 JSON-RPC 接口" });
+              const pRow = form.createDiv("bm9-dl-pop-row");
+              const mBtn = pRow.createEl("button", { cls: "curator-dl-mini-btn", text: "Motrix 16800" });
+              const aBtn = pRow.createEl("button", { cls: "curator-dl-mini-btn", text: "Aria2 6800" });
+              const urlInp = form.createEl("input", { type: "text", placeholder: "http://127.0.0.1:16800/jsonrpc" });
+              urlInp.value = downloaderAdapters.getEffectiveAria2RpcUrl(this.plugin);
+              urlInp.style.cssText = "width:100%;height:30px;padding:0 9px;border-radius:7px;border:1px solid var(--bm7-line);background:var(--bm7-surface);color:var(--bm7-ink);font-size:12px;";
+              const secInp = form.createEl("input", { type: "password", placeholder: "密钥（无密码可留空）" });
+              secInp.value = String(this.plugin.settings.aria2RpcSecret || "");
+              secInp.style.cssText = urlInp.style.cssText;
+              mBtn.onclick = () => { urlInp.value = downloaderAdapters.ARIA2_PRESETS.motrix.url; };
+              aBtn.onclick = () => { urlInp.value = downloaderAdapters.ARIA2_PRESETS.aria2.url; };
+              const statusEl = form.createDiv({ cls: "bm9-dl-setup-test-msg" });
+              const actRow = form.createDiv("bm9-dl-pop-row");
+              const testBtn = actRow.createEl("button", { cls: "curator-dl-mini-btn", text: "测试连接" });
+              const saveBtn = actRow.createEl("button", { cls: "curator-dl-mini-btn is-primary", text: "保存配置" });
+              testBtn.onclick = async () => {
+                testBtn.disabled = true;
+                const r = await downloaderAdapters.testDownloaderConnection(this.plugin, "aria2_rpc", {
+                  url: urlInp.value.trim(),
+                  secret: secInp.value.trim()
+                });
+                testBtn.disabled = false;
+                statusEl.textContent = r.message;
+                statusEl.className = `bm9-dl-setup-test-msg ${r.ok ? "is-ok" : "is-err"}`;
+              };
+              saveBtn.onclick = async () => {
+                this.plugin.settings.aria2RpcUrl = urlInp.value.trim() || downloaderAdapters.ARIA2_PRESETS.motrix.url;
+                this.plugin.settings.aria2RpcSecret = secInp.value.trim();
+                this.plugin.settings.aria2RpcPreset = /:6800\b/.test(this.plugin.settings.aria2RpcUrl)
+                  ? "aria2"
+                  : /:16800\b/.test(this.plugin.settings.aria2RpcUrl)
+                  ? "motrix"
+                  : "custom";
+                await this.plugin.saveSettings?.();
+                this.renderQuickEnvBar();
+                close();
+              };
+            } else {
+              form.createDiv({ cls: "bm9-dl-pop-field-label", text: "qBittorrent WebUI 接口" });
+              const urlInp = form.createEl("input", { type: "text", placeholder: "http://127.0.0.1:8080" });
+              urlInp.value = downloaderAdapters.getEffectiveQbWebUiUrl(this.plugin);
+              urlInp.style.cssText = "width:100%;height:30px;padding:0 9px;border-radius:7px;border:1px solid var(--bm7-line);background:var(--bm7-surface);color:var(--bm7-ink);font-size:12px;";
+              const uRow = form.createDiv("bm9-dl-pop-row");
+              const uInp = uRow.createEl("input", { type: "text", placeholder: "用户名（可选）" });
+              uInp.value = String(this.plugin.settings.qbWebUiUsername || "");
+              const pInp = uRow.createEl("input", { type: "password", placeholder: "密码（可选）" });
+              pInp.value = String(this.plugin.settings.qbWebUiPassword || "");
+              const statusEl = form.createDiv({ cls: "bm9-dl-setup-test-msg" });
+              const actRow = form.createDiv("bm9-dl-pop-row");
+              const testBtn = actRow.createEl("button", { cls: "curator-dl-mini-btn", text: "测试连接" });
+              const saveBtn = actRow.createEl("button", { cls: "curator-dl-mini-btn is-primary", text: "保存配置" });
+              testBtn.onclick = async () => {
+                testBtn.disabled = true;
+                const r = await downloaderAdapters.testDownloaderConnection(this.plugin, "qb_webui", {
+                  url: urlInp.value.trim(),
+                  username: uInp.value.trim(),
+                  password: pInp.value
+                });
+                testBtn.disabled = false;
+                statusEl.textContent = r.message;
+                statusEl.className = `bm9-dl-setup-test-msg ${r.ok ? "is-ok" : "is-err"}`;
+              };
+              saveBtn.onclick = async () => {
+                this.plugin.settings.qbWebUiUrl = urlInp.value.trim() || "http://127.0.0.1:8080";
+                this.plugin.settings.qbWebUiUsername = uInp.value.trim();
+                this.plugin.settings.qbWebUiPassword = pInp.value;
+                await this.plugin.saveSettings?.();
+                this.renderQuickEnvBar();
+                close();
+              };
+            }
+          };
+
+          const catalog = this.isMobileMode
+            ? downloaderAdapters.DOWNLOADER_CATALOG.filter((d) => !d.desktopOnly)
+            : downloaderAdapters.DOWNLOADER_CATALOG;
+
+          for (const d of catalog) {
+            const det = detectedMap.get(d.id);
+            const b = listEl.createEl("button", {
+              cls: "bm7-menu-item",
+              attr: { type: "button" }
+            });
+            b.style.justifyContent = "space-between";
+            const left = b.createSpan();
+            left.style.cssText = "display:inline-flex;align-items:center;gap:6px;min-width:0;";
+            if (d.id === activeId) {
+              left.appendChild(v07Core.icon("check", 13));
+            }
+            left.createSpan({ text: d.name });
+            const tag = b.createSpan({
+              cls: `bm9-dl-tier-tag ${d.tier === 1 ? "is-tier1" : d.tier === 2 ? "is-tier2" : ""}`,
+              text: det && (det.running || det.installed) && d.tier < 3 ? `${d.tierBadge} · 已就绪` : d.tierBadge
+            });
+            void tag;
+            b.onclick = () => chooseAdapter(d.id);
+          }
+
+          if (activeId === "aria2_rpc" || activeId === "qb_webui") {
+            paintInlineRpcConfig(activeId);
+          }
+        },
+        { width: 340, title: "选择下载方式" }
+      );
     }
 
     renderEnvStatus() {
       if (!this.envBox) return;
       this.envBox.empty();
+      if (this.viewMode !== "pro") {
+        this.envBox.style.display = "none";
+        return;
+      }
+      this.envBox.style.display = "";
 
       if (this.isMobileMode) {
         const mobileCol = this.envBox.createDiv("curator-dl-env-col is-mobile-env-col");
@@ -6065,120 +7322,199 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
         }
       }
 
-      // 右侧：qBittorrent 客户端检测与控制状态
+      // 右侧：按当前生效下载方式动态呈现环境状态与快捷操作（不再硬编码 qBittorrent CLI）
       const qbCol = this.envBox.createDiv("curator-dl-env-col");
-      const qbStatus = detectQbittorrentStatus(this.plugin);
+      const activeDlId = this.getActiveDownloaderId();
+      const dlMeta = downloaderAdapters.getDownloaderMeta(activeDlId);
+      const detEntry = (this.detectedDownloaders || []).find((d) => d.id === activeDlId) || null;
       const qbHeader = qbCol.createDiv("curator-dl-env-line");
 
-      if (!qbStatus.enabled) {
-        qbHeader.createSpan({ cls: "curator-dl-status-dot is-muted" });
-        qbHeader.createSpan({
-          cls: "curator-dl-env-title",
-          text: "qBittorrent 联动已关闭（当前为磁力/种子自选下载模式）"
+      const appendSwitchDownloaderBtn = (actionsWrap) => {
+        const switchBtn = actionsWrap.createEl("button", {
+          cls: "curator-dl-mini-btn"
         });
-        qbCol.createDiv({
-          cls: "curator-dl-env-path",
-          text: "点击下方剧集的「磁力/网盘」或「种子」可使用任意工具下载。"
-        });
-        const qbActions = qbCol.createDiv("curator-dl-env-actions");
-        const enableQbBtn = qbActions.createEl("button", {
-          cls: "curator-dl-mini-btn",
-          text: "开启 qBittorrent 联动"
-        });
-        enableQbBtn.onclick = async () => {
-          this.plugin.settings.enableQbittorrentIntegration = true;
-          await this.plugin.saveSettings();
-          this.renderEnvStatus();
-          this.renderResultsMount();
+        v07Core.setBtnIconLabel(switchBtn, "swap", "切换下载方式", 13);
+        switchBtn.onclick = (ev) => {
+          ev.stopPropagation();
+          this.openDownloaderPopover(switchBtn);
         };
-      } else if (qbStatus.installed && qbStatus.running) {
-        qbHeader.createSpan({ cls: "curator-dl-status-dot is-ok" });
+      };
+
+      if (activeDlId === "aria2_rpc" || activeDlId === "qb_webui") {
+        const isOnline = Boolean(detEntry?.running);
+        const endpointUrl =
+          activeDlId === "aria2_rpc"
+            ? downloaderAdapters.getEffectiveAria2RpcUrl(this.plugin)
+            : downloaderAdapters.getEffectiveQbWebUiUrl(this.plugin);
+        qbHeader.createSpan({ cls: `curator-dl-status-dot ${isOnline ? "is-ok" : "is-warn"}` });
         qbHeader.createSpan({
           cls: "curator-dl-env-title",
-          text: "qBittorrent 正在运行"
+          text: isOnline
+            ? `${dlMeta.name} 已在线就绪（直连落盘 + 自动追更）`
+            : `${dlMeta.name}（直连落盘 · 自动建目录并支持自动追更）`
         });
         qbCol.createDiv({
           cls: "curator-dl-env-path curator-mono",
-          text: qbStatus.exePath
+          text: endpointUrl
         });
-        const qbActions = qbCol.createDiv("curator-dl-env-actions");
-        const toggleSkipBtn = qbActions.createEl("button", {
-          cls: "curator-dl-mini-btn",
-          text:
-            this.plugin.settings.qbittorrentSkipDialog !== false
-              ? "添加任务：直接存入番剧目录"
-              : "添加任务：弹出 qB 确认框"
-        });
-        toggleSkipBtn.title = "点击切换投递种子至 qBittorrent 时是否弹出添加确认框";
-        toggleSkipBtn.onclick = async () => {
-          this.plugin.settings.qbittorrentSkipDialog =
-            this.plugin.settings.qbittorrentSkipDialog === false;
-          await this.plugin.saveSettings();
-          this.renderEnvStatus();
-        };
-      } else if (qbStatus.installed && !qbStatus.running) {
-        qbHeader.createSpan({ cls: "curator-dl-status-dot is-warn" });
-        qbHeader.createSpan({
-          cls: "curator-dl-env-title",
-          text: "已检测到 qBittorrent（尚未启动）"
-        });
-        qbCol.createDiv({
-          cls: "curator-dl-env-path",
-          text: "点击下载剧集时会自动启动 qBittorrent，也可立即打开："
-        });
-        const qbActions = qbCol.createDiv("curator-dl-env-actions");
-        const startQbBtn = qbActions.createEl("button", {
+        const rpcActions = qbCol.createDiv("curator-dl-env-actions");
+        const testBtn = rpcActions.createEl("button", {
           cls: "curator-dl-mini-btn is-accent"
         });
-        v07Core.setBtnIconLabel(startQbBtn, "play", "启动 qBittorrent", 13);
-        startQbBtn.onclick = async () => {
-          startQbBtn.disabled = true;
-          startQbBtn.textContent = "正在启动…";
-          const res = await launchQbittorrentClient(this.plugin);
-          if (res.ok && NoticeClass) {
-            new NoticeClass("已启动 qBittorrent 客户端");
+        v07Core.setBtnIconLabel(testBtn, "refresh", "测试连接", 13);
+        testBtn.onclick = async () => {
+          testBtn.disabled = true;
+          testBtn.textContent = "测试中…";
+          const res = await downloaderAdapters.testDownloaderConnection(this.plugin, activeDlId);
+          testBtn.disabled = false;
+          v07Core.setBtnIconLabel(testBtn, "refresh", "测试连接", 13);
+          if (NoticeClass) {
+            new NoticeClass(res.message, res.ok ? 3600 : 5200);
           }
-          this.renderEnvStatus();
+          if (res.ok) {
+            await this.runConcurrentDownloaderDetection();
+          }
         };
-      } else {
-        qbHeader.createSpan({ cls: "curator-dl-status-dot is-warn" });
+        appendSwitchDownloaderBtn(rpcActions);
+      } else if (dlMeta.tier === 2) {
+        const ready = Boolean(detEntry?.installed || detEntry?.running || activeDlId === "system_bt");
+        qbHeader.createSpan({ cls: `curator-dl-status-dot ${ready ? "is-ok" : "is-warn"}` });
         qbHeader.createSpan({
           cls: "curator-dl-env-title",
-          text: "未检测到 qBittorrent 客户端"
+          text: ready
+            ? `${dlMeta.name}（唤起客户端 · 自动复制番剧目录路径）`
+            : `${dlMeta.name}（尚未检测到程序 · 将按系统关联唤起）`
         });
         qbCol.createDiv({
           cls: "curator-dl-env-path",
-          text: "可前往官网下载安装 qBittorrent，或直接使用磁力/网盘下载："
+          text: "点击下载会自动创建番剧目录并将路径复制到剪贴板，在客户端弹窗粘贴即可；支持复制 RSS 自行订阅。"
         });
-        const qbActions = qbCol.createDiv("curator-dl-env-actions");
-        const dlQbBtn = qbActions.createEl("button", {
-          cls: "curator-dl-mini-btn is-accent"
+        const t2Actions = qbCol.createDiv("curator-dl-env-actions");
+        appendSwitchDownloaderBtn(t2Actions);
+      } else if (dlMeta.tier === 3) {
+        qbHeader.createSpan({ cls: "curator-dl-status-dot is-muted" });
+        qbHeader.createSpan({
+          cls: "curator-dl-env-title",
+          text: "网盘离线 / 纯净磁力复制模式（夸克 / 115 / PikPak 通用）"
         });
-        v07Core.setBtnIconLabel(dlQbBtn, "external", "前往官网下载 qBittorrent", 13);
-        dlQbBtn.onclick = () => {
-          window.open(OFFICIAL_QBITTORRENT_URL);
-        };
-        const disableQbBtn = qbActions.createEl("button", {
-          cls: "curator-dl-mini-btn",
-          text: "切换为纯磁力/网盘模式"
+        qbCol.createDiv({
+          cls: "curator-dl-env-path",
+          text: "点击下方剧集即可复制纯净磁力链接；如需自动建目录直存与后台追更，可随时切换第一档下载器。"
         });
-        disableQbBtn.onclick = async () => {
-          this.plugin.settings.enableQbittorrentIntegration = false;
-          await this.plugin.saveSettings();
-          this.renderEnvStatus();
-          this.renderResultsMount();
-        };
+        const t3Actions = qbCol.createDiv("curator-dl-env-actions");
+        appendSwitchDownloaderBtn(t3Actions);
+      } else {
+        const qbStatus = detectQbittorrentStatus(this.plugin);
+        if (!qbStatus.enabled) {
+          qbHeader.createSpan({ cls: "curator-dl-status-dot is-muted" });
+          qbHeader.createSpan({
+            cls: "curator-dl-env-title",
+            text: "qBittorrent 联动已关闭（当前为磁力/种子自选下载模式）"
+          });
+          qbCol.createDiv({
+            cls: "curator-dl-env-path",
+            text: "点击下方剧集的「磁力/网盘」或「种子」可使用任意工具下载。"
+          });
+          const qbActions = qbCol.createDiv("curator-dl-env-actions");
+          const enableQbBtn = qbActions.createEl("button", {
+            cls: "curator-dl-mini-btn",
+            text: "开启 qBittorrent 联动"
+          });
+          enableQbBtn.onclick = async () => {
+            this.plugin.settings.enableQbittorrentIntegration = true;
+            await this.plugin.saveSettings();
+            this.renderEnvStatus();
+            this.renderResultsMount();
+          };
+          appendSwitchDownloaderBtn(qbActions);
+        } else if (qbStatus.installed && qbStatus.running) {
+          qbHeader.createSpan({ cls: "curator-dl-status-dot is-ok" });
+          qbHeader.createSpan({
+            cls: "curator-dl-env-title",
+            text: "qBittorrent 正在运行"
+          });
+          qbCol.createDiv({
+            cls: "curator-dl-env-path curator-mono",
+            text: qbStatus.exePath
+          });
+          const qbActions = qbCol.createDiv("curator-dl-env-actions");
+          const toggleSkipBtn = qbActions.createEl("button", {
+            cls: "curator-dl-mini-btn",
+            text:
+              this.plugin.settings.qbittorrentSkipDialog !== false
+                ? "添加任务：直接存入番剧目录"
+                : "添加任务：弹出 qB 确认框"
+          });
+          toggleSkipBtn.title = "点击切换投递种子至 qBittorrent 时是否弹出添加确认框";
+          toggleSkipBtn.onclick = async () => {
+            this.plugin.settings.qbittorrentSkipDialog =
+              this.plugin.settings.qbittorrentSkipDialog === false;
+            await this.plugin.saveSettings();
+            this.renderEnvStatus();
+          };
+          appendSwitchDownloaderBtn(qbActions);
+        } else if (qbStatus.installed && !qbStatus.running) {
+          qbHeader.createSpan({ cls: "curator-dl-status-dot is-warn" });
+          qbHeader.createSpan({
+            cls: "curator-dl-env-title",
+            text: "已检测到 qBittorrent（尚未启动）"
+          });
+          qbCol.createDiv({
+            cls: "curator-dl-env-path",
+            text: "点击下载剧集时会自动启动 qBittorrent，也可立即打开："
+          });
+          const qbActions = qbCol.createDiv("curator-dl-env-actions");
+          const startQbBtn = qbActions.createEl("button", {
+            cls: "curator-dl-mini-btn is-accent"
+          });
+          v07Core.setBtnIconLabel(startQbBtn, "play", "启动 qBittorrent", 13);
+          startQbBtn.onclick = async () => {
+            startQbBtn.disabled = true;
+            startQbBtn.textContent = "正在启动…";
+            const res = await launchQbittorrentClient(this.plugin);
+            if (res.ok && NoticeClass) {
+              new NoticeClass("已启动 qBittorrent 客户端");
+            }
+            this.renderEnvStatus();
+          };
+          appendSwitchDownloaderBtn(qbActions);
+        } else {
+          qbHeader.createSpan({ cls: "curator-dl-status-dot is-warn" });
+          qbHeader.createSpan({
+            cls: "curator-dl-env-title",
+            text: "未检测到 qBittorrent 客户端"
+          });
+          qbCol.createDiv({
+            cls: "curator-dl-env-path",
+            text: "可前往官网下载安装 qBittorrent，或点击右侧切换 Motrix / Aria2 / 磁力复制："
+          });
+          const qbActions = qbCol.createDiv("curator-dl-env-actions");
+          const dlQbBtn = qbActions.createEl("button", {
+            cls: "curator-dl-mini-btn is-accent"
+          });
+          v07Core.setBtnIconLabel(dlQbBtn, "external", "前往官网下载 qBittorrent", 13);
+          dlQbBtn.onclick = () => {
+            window.open(OFFICIAL_QBITTORRENT_URL);
+          };
+          appendSwitchDownloaderBtn(qbActions);
+        }
       }
     }
 
     renderAutoFollowBar() {
       if (!this.autoFollowBox) return;
       this.autoFollowBox.empty();
-      if (this.isMobileMode) {
+      if (this.isMobileMode || this.viewMode !== "pro") {
         this.autoFollowBox.style.display = "none";
         return;
       }
       this.autoFollowBox.style.display = "";
+
+      const activeDlId = this.getActiveDownloaderId();
+      const activeDlMeta = downloaderAdapters.getDownloaderMeta(activeDlId);
+      const followTargetName = downloaderAdapters.canDownloaderAutoFollow(activeDlId)
+        ? activeDlMeta.shortName
+        : "直连下载器（qBittorrent / Motrix / Aria2）";
 
       const follow = getAnimeAutoFollowState(this.plugin, this.item);
       const curState = String(this.item?.state || "").trim();
@@ -6196,7 +7532,7 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
         });
         left.createSpan({
           cls: "curator-dl-autofollow-desc",
-          text: `锁定字幕组「${follow.sourceLabel}」— 有未看新集更新时自动推送至 qBittorrent`
+          text: `锁定字幕组「${follow.sourceLabel}」— 有未看新集更新时自动推送至 ${followTargetName}`
         });
       } else if (stoppedByWatchState) {
         left.createSpan({ cls: "curator-dl-status-dot is-warn" });
@@ -6226,7 +7562,7 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
         });
         left.createSpan({
           cls: "curator-dl-autofollow-desc",
-          text: "在下方点选一家字幕组后点击「设为自动追更」，更新的新集将自动交由 qBittorrent 下载"
+          text: `在下方点选一家字幕组后点击「设为自动追更」，更新的新集将自动交由 ${followTargetName} 下载`
         });
       }
 
@@ -6553,45 +7889,72 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
       }
     }
 
-    renderDownloadActionButtons(actCol, targetItem, { actionLabel, isPack = false, qbStatus }) {
-      if (!this.isMobileMode && qbStatus.enabled && qbStatus.installed) {
-        const qbBtn = actCol.createEl("button", {
+    renderDownloadActionButtons(actCol, targetItem, { actionLabel, isPack = false, qbStatus, compactQuick = false }) {
+      const activeDlId = this.getActiveDownloaderId();
+      const dlMeta = downloaderAdapters.getDownloaderMeta(activeDlId);
+      const copySpec = downloaderAdapters.getDownloaderActionCopy(activeDlId, { isPack, count: 1 });
+
+      // 主操作钮（严格对应当前下载器档位诚实文案）
+      if (dlMeta.tier === 1 && (activeDlId !== "qb_cli" || (qbStatus && qbStatus.enabled && qbStatus.installed))) {
+        const primaryBtn = actCol.createEl("button", {
           cls: "curator-dl-mini-btn is-primary"
         });
-        v07Core.setBtnIconLabel(qbBtn, "download", isPack ? "qB下载合集" : "qB下载", 13);
-        qbBtn.title = "使用 qBittorrent 下载至本番剧本地文件夹";
-        qbBtn.onclick = async () => {
-          qbBtn.disabled = true;
-          const res = await dispatchDownloadToQbittorrent(this.plugin, this.item, [targetItem]);
-          qbBtn.disabled = false;
-          if (res.ok && NoticeClass) {
-            new NoticeClass(`已将《${this.item.name}》${actionLabel}添加至 qBittorrent`, 3800);
-          } else if (!res.ok && NoticeClass) {
-            new NoticeClass(`发送失败：${res.reason || "未知原因"}`, 5000);
-          }
-          this.renderEnvStatus();
-        };
-      }
-
-      if (targetItem.magnetUrl) {
-        if (this.isMobileMode) {
-          const copyMagBtn = actCol.createEl("button", {
-            cls: "curator-dl-mini-btn is-primary"
+        v07Core.setBtnIconLabel(primaryBtn, "download", copySpec.singleLabel, 13);
+        primaryBtn.title = copySpec.hint;
+        primaryBtn.onclick = async () => {
+          primaryBtn.disabled = true;
+          const res = await dispatchDownloadForAnime(this.plugin, this.item, [targetItem], {
+            adapterId: activeDlId,
+            detectedList: this.detectedDownloaders
           });
-          v07Core.setBtnIconLabel(copyMagBtn, "copy", "复制磁力", 13);
-          copyMagBtn.onclick = async () => {
-            const mag = buildCompactMobileMagnet(targetItem);
-            const ok = await copyTextCrossPlatform(mag);
-            if (NoticeClass) {
-              new NoticeClass(
-                ok
-                  ? `已复制${actionLabel}磁力链接，可粘贴到迅雷 / 夸克 / 115 / Flud 离线下载`
-                  : "复制失败，请稍后重试",
-                3600
-              );
-            }
-          };
+          primaryBtn.disabled = false;
+          if (NoticeClass) {
+            new NoticeClass(
+              res.ok ? res.userNotice || `已发送《${this.item.name}》${actionLabel}` : `发送失败：${res.reason || "未知原因"}`,
+              res.ok ? 3800 : 5000
+            );
+          }
+          if (this.viewMode === "pro") this.renderEnvStatus();
+          else this.renderQuickEnvBar();
+        };
+      } else if (dlMeta.tier === 2 && !this.isMobileMode) {
+        const launchBtn = actCol.createEl("button", {
+          cls: "curator-dl-mini-btn is-primary"
+        });
+        v07Core.setBtnIconLabel(launchBtn, "magnet", copySpec.singleLabel, 13);
+        launchBtn.title = copySpec.hint;
+        launchBtn.onclick = async () => {
+          launchBtn.disabled = true;
+          const res = await dispatchDownloadForAnime(this.plugin, this.item, [targetItem], {
+            adapterId: activeDlId,
+            detectedList: this.detectedDownloaders
+          });
+          launchBtn.disabled = false;
+          if (NoticeClass) {
+            new NoticeClass(
+              res.ok ? res.userNotice : `唤起失败：${res.reason || "未知原因"}`,
+              4800
+            );
+          }
+          if (this.viewMode === "pro") this.renderEnvStatus();
+          else this.renderQuickEnvBar();
+        };
+      } else if (targetItem.magnetUrl) {
+        const copyMagBtn = actCol.createEl("button", {
+          cls: "curator-dl-mini-btn is-primary"
+        });
+        v07Core.setBtnIconLabel(copyMagBtn, "copy", "复制磁力", 13);
+        copyMagBtn.title = copySpec.hint;
+        copyMagBtn.onclick = async () => {
+          const res = await dispatchDownloadForAnime(this.plugin, this.item, [targetItem], {
+            adapterId: "magnet_copy"
+          });
+          if (NoticeClass) {
+            new NoticeClass(res.ok ? res.userNotice : "复制失败，请稍后重试", 3600);
+          }
+        };
 
+        if (this.isMobileMode) {
           const launchAppBtn = actCol.createEl("button", {
             cls: "curator-dl-mini-btn is-accent"
           });
@@ -6602,32 +7965,37 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
               new NoticeClass(`正在唤起本机下载应用（${actionLabel}）…`, 2800);
             }
           };
-        } else {
-          const magBtn = actCol.createEl("button", {
-            cls: "curator-dl-mini-btn"
+        }
+      }
+
+      if (compactQuick) {
+        if (dlMeta.tier !== 3 && targetItem.magnetUrl) {
+          const copyMini = actCol.createEl("button", {
+            cls: "curator-dl-mini-btn is-subtle",
+            attr: { title: "复制纯净磁力链接" }
           });
-          v07Core.setBtnIconLabel(magBtn, "magnet", "磁力/网盘", 13);
-          magBtn.title = "唤起磁力链接（如夸克网盘/迅雷），并自动复制本番剧本地文件夹路径到剪贴板";
-          magBtn.onclick = async () => {
-            const folderRes = await ensureAnimeLocalDownloadFolder(this.plugin, this.item, true);
-            const winFolder =
-              folderRes.ok && folderRes.targetPath ? path.normalize(folderRes.targetPath) : "";
-            if (navigator.clipboard) {
-              await navigator.clipboard
-                .writeText(winFolder || targetItem.magnetUrl)
-                .catch(() => {});
-            }
-            window.open(enrichMagnetUrlWithTrackers(targetItem.magnetUrl));
-            if (NoticeClass) {
-              new NoticeClass(
-                winFolder
-                  ? `已拉起磁力/网盘下载，并将保存路径复制到剪贴板：\n${winFolder}`
-                  : `已唤起磁力链接（${actionLabel}）`,
-                4800
-              );
-            }
+          copyMini.appendChild(v07Core.icon("copy", 13));
+          copyMini.onclick = async () => {
+            const ok = await copyTextCrossPlatform(buildCompactMobileMagnet(targetItem));
+            if (NoticeClass) new NoticeClass(ok ? `已复制${actionLabel}磁力链接` : "复制失败", 2800);
           };
         }
+        return;
+      }
+
+      // 专业模式保留完整次级操作按钮（磁力复制 / 种子 / 详情页）
+      if (targetItem.magnetUrl && !this.isMobileMode && dlMeta.tier !== 3) {
+        const magBtn = actCol.createEl("button", {
+          cls: "curator-dl-mini-btn"
+        });
+        v07Core.setBtnIconLabel(magBtn, "copy", "复制磁力", 13);
+        magBtn.title = "复制净化磁力链接（用于网盘离线或其他工具）";
+        magBtn.onclick = async () => {
+          const ok = await copyTextCrossPlatform(buildCompactMobileMagnet(targetItem));
+          if (NoticeClass) {
+            new NoticeClass(ok ? `已复制${actionLabel}净化磁力链接` : "复制失败", 3400);
+          }
+        };
       }
 
       if (targetItem.torrentUrl) {
@@ -6653,6 +8021,480 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
       }
     }
 
+    renderQuickResultsMount() {
+      const mount = this.resultsMount;
+      const prefs = this.getResolvedPrefs();
+      const activeDlId = this.getActiveDownloaderId();
+      const dlMeta = downloaderAdapters.getDownloaderMeta(activeDlId);
+      const qbStatus = detectQbittorrentStatus(this.plugin);
+      const followState = !this.isMobileMode ? getAnimeAutoFollowState(this.plugin, this.item) : { status: "none" };
+
+      // 1) 100% 基于当次真实资源动态聚合的口味快筛条（0 计数严禁渲染）
+      const facets = downloaderAdapters.buildDynamicResourceFacets(this.broadStreams, this.broadDataset?.primaryItems || []);
+      // 自动清理不再有计数的已选快筛条件，防白屏
+      if (this.quickFacets.lang && !facets.lang.some((f) => f.value === this.quickFacets.lang)) {
+        this.quickFacets.lang = "";
+      }
+      if (this.quickFacets.resolution && !facets.resolution.some((f) => f.value === this.quickFacets.resolution)) {
+        this.quickFacets.resolution = "";
+      }
+      if (this.quickFacets.container && !facets.container.some((f) => f.value === this.quickFacets.container)) {
+        this.quickFacets.container = "";
+      }
+
+      if (facets.all.length > 0) {
+        const facetBar = mount.createDiv("bm9-dl-facet-bar");
+        facetBar.dataset.dlUi = "dynamic-facets";
+        facetBar.createSpan({ cls: "bm9-dl-facet-label", text: "规格快筛" });
+
+        for (const f of facets.all) {
+          const isAct = this.quickFacets[f.dim] === f.value;
+          const chip = facetBar.createEl("button", {
+            cls: `bm9-dl-facet-chip ${isAct ? "is-active" : ""}`,
+            attr: { type: "button" }
+          });
+          chip.dataset.facetDim = f.dim;
+          chip.dataset.facetVal = f.value;
+          chip.createSpan({ text: f.label });
+          chip.createSpan({ cls: "bm9-dl-facet-cnt", text: String(f.count) });
+          chip.onclick = () => {
+            this.quickFacets[f.dim] = isAct ? "" : f.value;
+            this.quickStreamsExpanded = false;
+            this.renderResultsMount();
+          };
+        }
+
+        const hasActiveFacet = Boolean(this.quickFacets.lang || this.quickFacets.resolution || this.quickFacets.container);
+        if (hasActiveFacet) {
+          const clearChip = facetBar.createEl("button", {
+            cls: "bm9-dl-facet-chip bm9-dl-facet-clear",
+            attr: { type: "button" },
+            text: "清除筛选"
+          });
+          clearChip.onclick = () => {
+            this.quickFacets = { lang: "", resolution: "", container: "" };
+            this.renderResultsMount();
+          };
+
+          const pinPrefBtn = facetBar.createEl("button", {
+            cls: "curator-dl-mini-btn is-subtle",
+            text: "记为本番口味"
+          });
+          pinPrefBtn.title = "将当前选中的语言/画质/封装记为这部作品的独立偏好";
+          pinPrefBtn.onclick = async () => {
+            const patch = {};
+            if (this.quickFacets.lang) patch.preferredLangBucket = this.quickFacets.lang;
+            if (this.quickFacets.resolution && this.quickFacets.resolution !== "720p") {
+              patch.preferredResolution = this.quickFacets.resolution;
+            }
+            if (this.quickFacets.container) patch.preferredContainer = this.quickFacets.container;
+            await preferenceCascade.setAnimePreferenceOverride(this.plugin, this.item, patch);
+            if (NoticeClass) new NoticeClass(`已为《${this.item?.name || "本番"}》记住口味偏好`, 2800);
+            this.renderQuickEnvBar();
+            this.renderResultsMount();
+          };
+        }
+      }
+
+      // 2) 动态过滤 + 偏好排序后的 Top 3 推荐片源卡（其余收进折叠抽屉）
+      const filteredPool = downloaderAdapters.filterStreamsByFacets(this.broadStreams, this.quickFacets);
+      const rankedStreams = downloaderAdapters.rankStreamsByPreference(
+        filteredPool.length > 0 ? filteredPool : this.broadStreams,
+        prefs.effective,
+        this.item,
+        {
+          boundStreamId: followState.streamId || this.item?.downloadStreamId || "",
+          boundKeyword: followState.keyword || this.item?.downloadSourceKeyword || ""
+        }
+      );
+
+      // 若当前选中流不在筛选结果内，自动切到排序第一的推荐源
+      if (rankedStreams.length > 0) {
+        const curMatch = rankedStreams.find((s) => s.streamId === this.activeStreamId);
+        if (!curMatch) {
+          this.selectStreamDirectly(rankedStreams[0], { silentRender: true });
+        }
+      }
+
+      if (rankedStreams.length > 0) {
+        const streamSection = mount.createDiv("curator-dl-streams-section");
+        const top3 = rankedStreams.slice(0, 3);
+        const restStreams = rankedStreams.slice(3);
+
+        const renderStreamCard = (containerEl, st, rankIdx) => {
+          const isSelected = this.activeStreamId === st.streamId;
+          const card = containerEl.createDiv(`bm9-dl-top3-card ${isSelected ? "is-active" : ""}`);
+          card.dataset.streamId = st.streamId;
+          const topRow = card.createDiv("curator-dl-stream-top");
+          topRow.createSpan({ cls: "curator-dl-stream-group", text: st.group });
+          const hasOwnStreamPack = Array.isArray(st.dedup?.packs)
+            ? st.dedup.packs.some((p) => !st.group || !p?.group || String(p.group).trim() === String(st.group).trim())
+            : st.packCount > 0;
+          if (st._isBoundSource) {
+            topRow.createSpan({ cls: "bm9-dl-rank-badge is-bound", text: "已绑追更" });
+          } else if (st._highlightPack && hasOwnStreamPack) {
+            topRow.createSpan({ cls: "bm9-dl-rank-badge is-pack", text: "季度全集包" });
+          } else if (rankIdx === 0) {
+            topRow.createSpan({ cls: "bm9-dl-rank-badge", text: "首选推荐" });
+          } else {
+            const epRangeSuffix =
+              st.episodeCount > 0 && Number.isFinite(st.minEp) && Number.isFinite(st.maxEp)
+                ? ` ${String(st.minEp).padStart(2, "0")}–${String(st.maxEp).padStart(2, "0")}`
+                : "";
+            topRow.createSpan({
+              cls: "curator-dl-stream-epcount curator-mono",
+              text:
+                st.episodeCount > 0
+                  ? `${st.episodeCount}集${epRangeSuffix}`
+                  : st.packCount > 0
+                  ? `合集 ${st.packCount}`
+                  : `单篇 ${st.unnumberedCount || st.totalRawCount}`
+            });
+          }
+
+          const metaRow = card.createDiv("curator-dl-stream-tags");
+          const tags = [];
+          if (st.episodeCount > 0 && (st._isBoundSource || st._highlightPack || rankIdx === 0)) {
+            const r =
+              Number.isFinite(st.minEp) && Number.isFinite(st.maxEp)
+                ? ` (${String(st.minEp).padStart(2, "0")}–${String(st.maxEp).padStart(2, "0")})`
+                : "";
+            tags.push(`${st.episodeCount} 集${r}`);
+          } else if (st.packCount > 0 && st.episodeCount === 0) {
+            tags.push(`全集包 ${st.packCount} 条`);
+          }
+          for (const t of [st.lang, st.resolution, st.format, st.mediaSource]) {
+            if (t && !tags.includes(t)) tags.push(t);
+          }
+          for (const tag of tags.slice(0, 4)) {
+            metaRow.createSpan({ cls: "curator-dl-stream-tag", text: tag });
+          }
+
+          card.onclick = () => {
+            this._userManuallyPickedStream = true;
+            this.selectStreamDirectly(st);
+          };
+        };
+
+        const top3Grid = streamSection.createDiv("bm9-dl-top3-grid");
+        top3Grid.dataset.dlUi = "quick-top3-streams";
+        top3.forEach((st, i) => renderStreamCard(top3Grid, st, i));
+
+        if (restStreams.length > 0) {
+          const moreToggle = streamSection.createEl("button", {
+            cls: "curator-dl-streams-more-bar",
+            attr: { type: "button" },
+            text: this.quickStreamsExpanded
+              ? `收起其余 ${restStreams.length} 组片源 ▴`
+              : `+ 其余 ${restStreams.length} 组片源 ▾`
+          });
+          moreToggle.dataset.dlAction = "quick-toggle-more-streams";
+          moreToggle.onclick = () => {
+            this.quickStreamsExpanded = !this.quickStreamsExpanded;
+            this.renderResultsMount();
+          };
+          if (this.quickStreamsExpanded) {
+            const drawer = streamSection.createDiv("bm9-dl-more-streams-drawer");
+            restStreams.forEach((st, i) => renderStreamCard(drawer, st, i + 3));
+          }
+        }
+      }
+
+      // 3) 核对当前单集 / 合集包 / 单篇
+      const fallbackBroadPacks =
+        this.currentPacks.length === 0 &&
+        this.currentEpisodes.length === 0 &&
+        Array.isArray(this.broadSnapshot?.packs)
+          ? this.broadSnapshot.packs
+          : [];
+      const effectivePacks = this.currentPacks.length > 0 ? this.currentPacks : fallbackBroadPacks;
+      const effectiveUnnumbered = Array.isArray(this.currentUnnumbered) ? this.currentUnnumbered : [];
+
+      if (this.currentEpisodes.length === 0 && effectivePacks.length === 0 && effectiveUnnumbered.length === 0) {
+        const emptyBox = mount.createDiv("curator-dl-empty-box");
+        emptyBox.createDiv({
+          cls: "curator-dl-empty-title",
+          text: `暂未找到「${this.currentKeyword}」的匹配片源`
+        });
+        emptyBox.createDiv({
+          cls: "curator-dl-empty-sub",
+          text: "可点右上角切换「专业模式」更换译名关键词，或前往漫猫网页与备用站检索。"
+        });
+        const toProBtn = emptyBox.createEl("button", {
+          cls: "curator-dl-btn is-accent",
+          text: "切至专业模式换词检索"
+        });
+        toProBtn.onclick = () => this.switchViewMode("pro");
+        return;
+      }
+
+      const localEpSet = this.getLocalExistingEpisodeSet();
+      const watchedEp = Number(this.item?.watchedEpisodes) || 0;
+      const allNotInFolder = this.currentEpisodes.filter((ep) => !localEpSet.has(Number(ep.episode)));
+      const unwatchedMissing = allNotInFolder.filter((ep) => Number(ep.episode) > watchedEp);
+      const activeStreamObj = rankedStreams.find((s) => s.streamId === this.activeStreamId) || rankedStreams[0] || null;
+
+      // 4) 单一诚实主行动栏（严格校验合集归属，确保按钮文案与投递目标 100% 一致）
+      const plan = resolveQuickPrimaryActionPlan({
+        activeStream: activeStreamObj,
+        currentEpisodes: this.currentEpisodes,
+        currentPacks: this.currentPacks,
+        fallbackBroadPacks,
+        currentUnnumbered: effectiveUnnumbered,
+        unwatchedMissing,
+        activeDlId
+      });
+      const { ownPacks, externalPacks, primaryTargets, ctaLabel, actionCopy } = plan;
+
+      const actionBar = mount.createDiv("bm9-dl-action-bar");
+      actionBar.dataset.dlUi = "quick-action-bar";
+      const actInfo = actionBar.createDiv("bm9-dl-action-info");
+      actInfo.createDiv({
+        cls: "bm9-dl-action-title",
+        text: activeStreamObj
+          ? `${activeStreamObj.group}${activeStreamObj.lang ? ` · ${activeStreamObj.lang}` : ""}${
+              activeStreamObj.resolution ? ` · ${activeStreamObj.resolution}` : ""
+            }`
+          : this.currentKeyword
+      });
+      const subBits = [];
+      if (this.currentEpisodes.length > 0) {
+        subBits.push(`共 ${this.currentEpisodes.length} 集`);
+        if (unwatchedMissing.length > 0) subBits.push(`未看缺失 ${unwatchedMissing.length} 集`);
+        else subBits.push("已出未看集数均在本地或已看完");
+      } else if (ownPacks.length > 0) {
+        subBits.push(`本组季度全集包 ${ownPacks.length} 条`);
+      } else if (externalPacks.length > 0) {
+        subBits.push(`来自其他发布组 / 全站合集 ${externalPacks.length} 条`);
+      } else {
+        subBits.push(`单篇资源 ${effectiveUnnumbered.length} 条`);
+      }
+      subBits.push(actionCopy.hint);
+      actInfo.createDiv({ cls: "bm9-dl-action-sub", text: subBits.join(" · ") });
+
+      const actBtns = actionBar.createDiv("bm9-dl-action-btns");
+      if (primaryTargets.length > 0) {
+        const mainCta = actBtns.createEl("button", {
+          cls: "curator-dl-btn is-primary"
+        });
+        mainCta.dataset.dlAction = "quick-primary-download";
+        v07Core.setBtnIconLabel(
+          mainCta,
+          dlMeta.tier === 3 ? "copy" : dlMeta.tier === 2 ? "magnet" : "download",
+          ctaLabel,
+          14
+        );
+        mainCta.onclick = async () => {
+          mainCta.disabled = true;
+          const res = await dispatchDownloadForAnime(this.plugin, this.item, primaryTargets, {
+            adapterId: activeDlId,
+            detectedList: this.detectedDownloaders
+          });
+          mainCta.disabled = false;
+          if (NoticeClass) {
+            new NoticeClass(
+              res.ok ? res.userNotice : `操作未完成：${res.reason || "请检查下载方式配置"}`,
+              4600
+            );
+          }
+          this.renderQuickEnvBar();
+        };
+      }
+
+      // 旁配「设为自动追更」（仅第一档直连下载器开启后台自动落盘追更；二三档诚实提供复制 RSS 或指引）
+      const currentRssUrl = this.getEffectiveCurrentRssUrl();
+      const currentStreamKey = this.activeStreamId || this.currentKeyword;
+      const isCurrentFollow =
+        followState.status === "active" &&
+        ((this.activeStreamId && followState.streamId === this.activeStreamId) ||
+          (followState.keyword && followState.keyword === this.currentKeyword));
+
+      if (!this.isMobileMode && actionCopy.canAutoFollow) {
+        if (isCurrentFollow) {
+          const followMgrBtn = actBtns.createEl("button", {
+            cls: "curator-dl-btn is-accent"
+          });
+          v07Core.setBtnIconLabel(followMgrBtn, "check", "自动追更中 ▾", 13);
+          followMgrBtn.onclick = (ev) => {
+            ev.stopPropagation();
+            v07Core.popover(
+              followMgrBtn,
+              (box, close) => {
+                const addM = (ic, txt, fn, cls = "") => {
+                  const b = box.createEl("button", { cls: `bm7-menu-item ${cls}`.trim(), attr: { type: "button" } });
+                  b.appendChild(v07Core.icon(ic, 14));
+                  b.createSpan({ text: txt });
+                  b.onclick = async () => {
+                    close();
+                    await fn();
+                  };
+                };
+                addM("refresh", "立即检查新集", async () => {
+                  const r = await pollSinglePluginRssSubscription(this.plugin, this.item);
+                  if (NoticeClass) {
+                    new NoticeClass(
+                      r.dispatched > 0
+                        ? `已发现并推送 ${r.dispatched} 集新更新`
+                        : "已检查锁定源，当前暂无未下载新集",
+                      3600
+                    );
+                  }
+                  await this.refreshAllStates({ showNotice: false });
+                });
+                addM("pause", "暂停自动追更", async () => {
+                  await setAnimeAutoFollowEnabled(this.plugin, this.item, false);
+                  await this.refreshAllStates({ showNotice: false });
+                });
+                addM(
+                  "trash",
+                  "取消并解绑追更",
+                  async () => {
+                    await removeAnimeAutoFollowAndUnbind(this.plugin, this.item);
+                    await this.refreshAllStates({ showNotice: false });
+                  },
+                  "is-danger"
+                );
+              },
+              { width: 220, alignRight: true, title: "自动追更管理" }
+            );
+          };
+        } else {
+          const followBtn = actBtns.createEl("button", {
+            cls: "curator-dl-btn"
+          });
+          followBtn.dataset.dlAction = "quick-auto-follow";
+          v07Core.setBtnIconLabel(followBtn, "rss", "设为自动追更", 13);
+          followBtn.title = `锁定此字幕组，后续新集自动经 ${dlMeta.shortName} 直存至本番目录`;
+          followBtn.onclick = async () => {
+            followBtn.disabled = true;
+            const syncRes = await bindAnimeDownloadSourceToNote(this.plugin, this.item, {
+              keyword: this.currentKeyword,
+              rssUrl: currentRssUrl,
+              streamId: currentStreamKey,
+              missingEpisodes: unwatchedMissing,
+              syncQb: true
+            });
+            followBtn.disabled = false;
+            if (NoticeClass) {
+              new NoticeClass(
+                syncRes?.ok
+                  ? `已开启「${currentStreamKey}」自动追更（${dlMeta.shortName}）`
+                  : `已将「${currentStreamKey}」记入笔记`,
+                4000
+              );
+            }
+            await this.refreshAllStates({ showNotice: false });
+          };
+        }
+      } else {
+        const rssCopyBtn = actBtns.createEl("button", {
+          cls: "curator-dl-btn"
+        });
+        v07Core.setBtnIconLabel(rssCopyBtn, "rss", "复制 RSS", 13);
+        rssCopyBtn.title = "当前下载方式不支持后台自动落盘追更；可复制 RSS 链接自行订阅，或切换为 qBittorrent / Motrix 直连开启自动追更";
+        rssCopyBtn.onclick = async () => {
+          await copyTextCrossPlatform(currentRssUrl);
+          if (NoticeClass) {
+            new NoticeClass("已复制专属 RSS 链接（如需自动落盘追更，可在上方切换 qBittorrent 或 Motrix RPC）", 4200);
+          }
+        };
+      }
+
+      // 5) 干净剧集 / 合集 / 单篇明细列表
+      if (this.currentEpisodes.length > 0) {
+        const epListWrap = mount.createDiv("curator-dl-ep-list");
+        for (const epItem of this.currentEpisodes) {
+          const epNum = Number(epItem.episode);
+          const isLocalDownloaded = localEpSet.has(epNum);
+          const isAlreadyWatched = Number.isFinite(epNum) && epNum <= watchedEp;
+          const row = epListWrap.createDiv(`curator-dl-ep-row ${isLocalDownloaded ? "is-downloaded" : "is-missing"}`);
+          const badgeCol = row.createDiv("curator-dl-ep-badge-col");
+          badgeCol.createSpan({ cls: "curator-dl-ep-num curator-mono", text: `第 ${String(epNum).padStart(2, "0")} 话` });
+          if (epItem.version > 1) {
+            badgeCol.createSpan({ cls: "curator-dl-ep-ver", text: `v${epItem.version}` });
+          }
+          badgeCol.createSpan({
+            cls: `curator-dl-ep-local-tag ${isLocalDownloaded || isAlreadyWatched ? "is-ok" : "is-new"}`,
+            text: this.isMobileMode
+              ? isAlreadyWatched
+                ? "已看"
+                : "未看"
+              : isLocalDownloaded
+              ? "本地已有"
+              : isAlreadyWatched
+              ? "已看"
+              : "待下载"
+          });
+          const infoCol = row.createDiv("curator-dl-ep-info-col");
+          infoCol.createDiv({ cls: "curator-dl-ep-title", text: epItem.title });
+          const subMeta = [epItem.size || "", epItem.pubDate || ""].filter(Boolean).join(" · ");
+          if (subMeta) infoCol.createDiv({ cls: "curator-dl-ep-sub", text: subMeta });
+
+          const actCol = row.createDiv("curator-dl-ep-actions-col");
+          this.renderDownloadActionButtons(actCol, epItem, {
+            actionLabel: `第 ${String(epNum).padStart(2, "0")} 话`,
+            isPack: false,
+            qbStatus,
+            compactQuick: true
+          });
+        }
+      }
+
+      const renderPackGroupSection = (titleText, packItems) => {
+        if (!Array.isArray(packItems) || packItems.length === 0) return;
+        const packsSec = mount.createDiv("curator-dl-packs-section");
+        packsSec.createDiv({
+          cls: "curator-dl-section-title",
+          text: titleText
+        });
+        const pList = packsSec.createDiv("curator-dl-packs-list");
+        for (const packItem of packItems) {
+          const prow = pList.createDiv("curator-dl-ep-row is-pack-row");
+          const bCol = prow.createDiv("curator-dl-ep-badge-col");
+          bCol.createSpan({ cls: "curator-dl-pack-pill curator-mono", text: "全集包" });
+          const iCol = prow.createDiv("curator-dl-ep-info-col");
+          iCol.createDiv({ cls: "curator-dl-ep-title", text: packItem.title });
+          const sMeta = [packItem.group || "", packItem.size || "", packItem.pubDate || ""].filter(Boolean).join(" · ");
+          if (sMeta) iCol.createDiv({ cls: "curator-dl-ep-sub", text: sMeta });
+          const aCol = prow.createDiv("curator-dl-ep-actions-col");
+          this.renderDownloadActionButtons(aCol, packItem, {
+            actionLabel: "季度全集包",
+            isPack: true,
+            qbStatus,
+            compactQuick: true
+          });
+        }
+      };
+
+      renderPackGroupSection(`本组季度全集 / 合集包（${ownPacks.length}）`, ownPacks);
+      renderPackGroupSection(`来自其他发布组 / 全站合集（${externalPacks.length}）`, externalPacks);
+
+      if (effectiveUnnumbered.length > 0 && this.currentEpisodes.length === 0) {
+        const singleSec = mount.createDiv("curator-dl-packs-section");
+        singleSec.createDiv({
+          cls: "curator-dl-section-title",
+          text: `剧场版 / 单篇资源（${effectiveUnnumbered.length}）`
+        });
+        const sList = singleSec.createDiv("curator-dl-packs-list");
+        for (const uItem of effectiveUnnumbered) {
+          const urow = sList.createDiv("curator-dl-ep-row is-pack-row");
+          const bCol = urow.createDiv("curator-dl-ep-badge-col");
+          bCol.createSpan({ cls: "curator-dl-pack-pill curator-mono", text: uItem.isSpecialExtra ? "特典" : "单篇" });
+          const iCol = urow.createDiv("curator-dl-ep-info-col");
+          iCol.createDiv({ cls: "curator-dl-ep-title", text: uItem.title });
+          const sMeta = [uItem.group || "", uItem.size || "", uItem.pubDate || ""].filter(Boolean).join(" · ");
+          if (sMeta) iCol.createDiv({ cls: "curator-dl-ep-sub", text: sMeta });
+          const aCol = urow.createDiv("curator-dl-ep-actions-col");
+          this.renderDownloadActionButtons(aCol, uItem, {
+            actionLabel: "单篇资源",
+            isPack: false,
+            qbStatus,
+            compactQuick: true
+          });
+        }
+      }
+    }
+
     renderResultsMount() {
       if (!this.resultsMount) return;
       this.resultsMount.empty();
@@ -6665,7 +8507,7 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
         });
         disabledBox.createDiv({
           cls: "curator-dl-empty-sub",
-          text: "您可使用上方「备用站」跳转至外部网站下载，或在下方重新开启内置检索。"
+          text: "您可使用备用站跳转至外部网站下载，或在下方重新开启内置检索。"
         });
         const reEnableBtn = disabledBox.createEl("button", {
           cls: "curator-dl-btn is-primary",
@@ -6697,8 +8539,13 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
         });
         errBox.createDiv({
           cls: "curator-dl-empty-sub",
-          text: "请检查网络连接或点击右上角「刷新状态」重试，也可直接点击上方「漫猫网页」或「备用站」在浏览器中查看。"
+          text: "请检查网络连接或点击右上角「刷新状态」重试，也可切换「专业模式」直达漫猫网页或备用站。"
         });
+        return;
+      }
+
+      if (this.viewMode === "quick") {
+        this.renderQuickResultsMount();
         return;
       }
 
@@ -7133,26 +8980,33 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
           };
         }
       } else if (!isMixedMultiSubgroupView) {
-        if (unwatchedMissing.length > 0 && qbStatus.enabled && qbStatus.installed) {
+        const proDlId = this.getActiveDownloaderId();
+        const proDlMeta = downloaderAdapters.getDownloaderMeta(proDlId);
+        const proActionCopy = downloaderAdapters.getDownloaderActionCopy(proDlId, {
+          count: unwatchedMissing.length,
+          epRangeText: formatEpRangeBadge(unwatchedMissing)
+        });
+        if (unwatchedMissing.length > 0 && (proDlId !== "qb_cli" || (qbStatus.enabled && qbStatus.installed))) {
           const batchDlBtn = verifyActions.createEl("button", {
             cls: "curator-dl-btn is-primary"
           });
-          v07Core.setBtnIconLabel(batchDlBtn, "download", `下载未看缺失的 ${unwatchedMissing.length} 集`, 14);
+          v07Core.setBtnIconLabel(
+            batchDlBtn,
+            proDlMeta.tier === 3 ? "copy" : proDlMeta.tier === 2 ? "magnet" : "download",
+            proActionCopy.batchLabel,
+            14
+          );
           batchDlBtn.dataset.dlAction = "batch-qb-download";
           batchDlBtn.onclick = async () => {
             batchDlBtn.disabled = true;
-            const res = await dispatchDownloadToQbittorrent(
-              this.plugin,
-              this.item,
-              unwatchedMissing
-            );
+            const res = await dispatchDownloadForAnime(this.plugin, this.item, unwatchedMissing, {
+              adapterId: proDlId,
+              detectedList: this.detectedDownloaders
+            });
             batchDlBtn.disabled = false;
             if (res.ok) {
               if (NoticeClass) {
-                new NoticeClass(
-                  `已将《${this.item.name}》未看缺失的 ${res.dispatchedCount} 集添加至 qBittorrent`,
-                  4500
-                );
+                new NoticeClass(res.userNotice || `已处理 ${res.dispatchedCount} 集下载任务`, 4500);
               }
               this.renderEnvStatus();
             } else if (NoticeClass) {
@@ -7399,6 +9253,7 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
   }
 
   const modal = new AnimeDownloadAssistantModal(plugin.app);
+  if (plugin) plugin._activeDownloadModal = modal;
   modal.open();
   return modal;
 }
@@ -7837,6 +9692,7 @@ module.exports = {
   detectQbittorrentStatus,
   launchQbittorrentClient,
   ensureAnimeLocalDownloadFolder,
+  dispatchDownloadForAnime,
   dispatchDownloadToQbittorrent,
   sanitizeDeadQbittorrentComicatRules,
   pollPluginRssSubscriptions,
@@ -7852,6 +9708,7 @@ module.exports = {
   flattenAnimeSubfolderEpisodes,
   detectExistingRssAndDownloadRules,
   openRssDuplicateConfirmModal,
+  resolveQuickPrimaryActionPlan,
   openAnimeDownloadModal,
   openLocalFolderDiagnosticsModal
 };

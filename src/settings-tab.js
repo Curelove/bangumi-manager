@@ -29,6 +29,9 @@ const {
   syncNoteCalloutFromFrontmatter
 } = require("./note-utils");
 const bilibiliLiveService = require("./bilibili-live-service");
+const v07Core = require("./v07-core");
+const v07Themes = require("./v07-themes");
+const downloaderAdapters = require("./downloader-adapters");
 const {
   STYLE_CATALOG,
   checkAtelierHdPackStatus,
@@ -57,6 +60,305 @@ if (!Modal) {
   throw new Error("主插件没有传入 Modal。");
 }
 
+const BM_SYNC_MODAL_STYLE_ID = "bm-settings-sync-modal-styles";
+const BM_SYNC_MODAL_CSS = String.raw`
+.modal.bm-sync-modal-shell.bm7-root{
+  background:var(--bm7-surface) !important;
+  color:var(--bm7-ink) !important;
+  border:1px solid var(--bm7-line) !important;
+  border-radius:16px !important;
+  box-shadow:var(--bm7-shadow-lift) !important;
+  width:min(520px, 94vw) !important;
+  max-width:94vw !important;
+  padding:20px 22px 18px !important;
+  box-sizing:border-box;
+  overflow:hidden;
+}
+.modal.bm-sync-modal-shell.is-wide.bm7-root{
+  width:min(640px, 94vw) !important;
+}
+.modal.bm-sync-modal-shell.bm7-root .modal-close-button{
+  color:var(--bm7-ink-2) !important;
+}
+.modal.bm-sync-modal-shell.bm7-root .modal-close-button:hover{
+  color:var(--bm7-ink) !important;
+  background:var(--bm7-surface-3) !important;
+}
+.bm-sync-modal-body{
+  display:flex;
+  flex-direction:column;
+  gap:13px;
+  color:var(--bm7-ink);
+  min-width:0;
+}
+.bm-sync-head{
+  display:flex;
+  align-items:center;
+  gap:10px;
+  padding-right:26px;
+}
+.bm-sync-head-ico{
+  width:34px;
+  height:34px;
+  border-radius:10px;
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  flex-shrink:0;
+  background:var(--bm7-accent-soft);
+  color:var(--bm7-accent);
+  border:1px solid color-mix(in srgb, var(--bm7-accent) 26%, transparent);
+}
+.bm-sync-head-ico.is-warn{
+  background:color-mix(in srgb, var(--bm7-gold) 16%, transparent);
+  color:var(--bm7-gold);
+  border-color:color-mix(in srgb, var(--bm7-gold) 32%, transparent);
+}
+.bm-sync-head-ico.is-danger{
+  background:color-mix(in srgb, var(--bm7-live) 14%, transparent);
+  color:var(--bm7-live);
+  border-color:color-mix(in srgb, var(--bm7-live) 30%, transparent);
+}
+.bm-sync-title{
+  margin:0;
+  font-size:16.5px;
+  font-weight:780;
+  color:var(--bm7-ink);
+  line-height:1.3;
+}
+.bm-sync-desc{
+  margin:0;
+  font-size:13px;
+  line-height:1.6;
+  color:var(--bm7-ink-2);
+}
+.bm-sync-card{
+  display:flex;
+  flex-direction:column;
+  gap:8px;
+  padding:12px 14px;
+  border-radius:11px;
+  border:1px solid var(--bm7-line);
+  background:var(--bm7-surface-2);
+  min-width:0;
+}
+.bm-sync-phase{
+  font-size:13.5px;
+  font-weight:700;
+  color:var(--bm7-ink);
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  flex-wrap:wrap;
+}
+.bm-sync-current{
+  font-size:12.5px;
+  color:var(--bm7-ink-2);
+  overflow-wrap:anywhere;
+}
+.bm-sync-progress-track{
+  width:100%;
+  height:7px;
+  border-radius:999px;
+  background:color-mix(in srgb, var(--bm7-ink) 10%, transparent);
+  overflow:hidden;
+}
+.bm-sync-progress-fill{
+  height:100%;
+  border-radius:inherit;
+  background:var(--bm7-accent);
+  transition:width .25s ease;
+}
+.bm-sync-stats-grid{
+  display:grid;
+  grid-template-columns:repeat(3, minmax(0, 1fr));
+  gap:8px;
+}
+.bm-sync-stat-cell{
+  display:flex;
+  flex-direction:column;
+  gap:2px;
+  padding:8px 10px;
+  border-radius:9px;
+  background:var(--bm7-surface);
+  border:1px solid color-mix(in srgb, var(--bm7-line) 80%, transparent);
+  min-width:0;
+}
+.bm-sync-stat-k{
+  font-size:11.5px;
+  color:var(--bm7-ink-3);
+}
+.bm-sync-stat-v{
+  font-size:15px;
+  font-weight:750;
+  color:var(--bm7-ink);
+  font-variant-numeric:tabular-nums;
+}
+.bm-sync-stat-v.is-ok{ color:var(--bm7-ok); }
+.bm-sync-stat-v.is-warn{ color:var(--bm7-gold); }
+.bm-sync-stat-v.is-err{ color:var(--bm7-live); }
+.bm-sync-check-row{
+  display:flex;
+  align-items:center;
+  gap:9px;
+  padding:9px 12px;
+  border-radius:10px;
+  background:var(--bm7-surface-2);
+  border:1px solid var(--bm7-line);
+  font-size:12.5px;
+  color:var(--bm7-ink);
+  cursor:pointer;
+  user-select:none;
+}
+.bm-sync-check-row input[type="checkbox"]{
+  margin:0;
+  accent-color:var(--bm7-accent);
+}
+.bm-sync-note-banner{
+  padding:9px 12px;
+  border-radius:9px;
+  font-size:12.5px;
+  line-height:1.5;
+  background:color-mix(in srgb, var(--bm7-gold) 12%, var(--bm7-surface-2));
+  border:1px solid color-mix(in srgb, var(--bm7-gold) 36%, var(--bm7-line));
+  color:var(--bm7-ink);
+}
+.bm-sync-actions{
+  display:flex;
+  align-items:center;
+  justify-content:flex-end;
+  gap:8px;
+  flex-wrap:wrap;
+  padding-top:4px;
+}
+.bm7-root button.bm-sync-btn,
+.modal.bm-sync-modal-shell button.bm-sync-btn{
+  appearance:none !important;
+  -webkit-appearance:none !important;
+  box-shadow:none !important;
+  height:34px !important;
+  min-height:34px !important;
+  padding:0 14px !important;
+  border-radius:9px !important;
+  border:1px solid var(--bm7-line) !important;
+  background:var(--bm7-surface-2) !important;
+  color:var(--bm7-ink) !important;
+  font-size:12.5px !important;
+  font-weight:650 !important;
+  display:inline-flex !important;
+  align-items:center !important;
+  justify-content:center !important;
+  gap:6px !important;
+  cursor:pointer;
+  white-space:nowrap;
+  transition:background .14s ease, border-color .14s ease, color .14s ease;
+}
+.bm7-root button.bm-sync-btn:hover,
+.modal.bm-sync-modal-shell button.bm-sync-btn:hover{
+  border-color:color-mix(in srgb, var(--bm7-accent) 55%, var(--bm7-line)) !important;
+  background:var(--bm7-surface-3) !important;
+}
+.bm7-root button.bm-sync-btn.is-primary,
+.modal.bm-sync-modal-shell button.bm-sync-btn.is-primary{
+  background:var(--bm7-accent) !important;
+  border-color:var(--bm7-accent) !important;
+  color:var(--bm7-accent-ink) !important;
+}
+.bm7-root button.bm-sync-btn.is-primary:hover,
+.modal.bm-sync-modal-shell button.bm-sync-btn.is-primary:hover{
+  filter:brightness(1.06);
+  color:var(--bm7-accent-ink) !important;
+}
+.bm7-root button.bm-sync-btn.is-danger,
+.modal.bm-sync-modal-shell button.bm-sync-btn.is-danger{
+  background:color-mix(in srgb, var(--bm7-live) 12%, var(--bm7-surface)) !important;
+  border-color:color-mix(in srgb, var(--bm7-live) 42%, var(--bm7-line)) !important;
+  color:var(--bm7-live) !important;
+}
+.bm7-root button.bm-sync-btn.is-danger:hover,
+.modal.bm-sync-modal-shell button.bm-sync-btn.is-danger:hover{
+  background:var(--bm7-live) !important;
+  border-color:var(--bm7-live) !important;
+  color:#ffffff !important;
+}
+.bm7-root button.bm-sync-btn.is-ghost,
+.modal.bm-sync-modal-shell button.bm-sync-btn.is-ghost{
+  background:transparent !important;
+  border-color:transparent !important;
+  color:var(--bm7-ink-2) !important;
+}
+.bm7-root button.bm-sync-btn.is-ghost:hover,
+.modal.bm-sync-modal-shell button.bm-sync-btn.is-ghost:hover{
+  background:var(--bm7-surface-3) !important;
+  color:var(--bm7-ink) !important;
+}
+.bm-sync-log-box{
+  max-height:220px;
+  overflow-y:auto;
+  padding:9px 11px;
+  border-radius:9px;
+  border:1px solid var(--bm7-line);
+  background:var(--bm7-surface);
+  font-size:12px;
+  line-height:1.55;
+}
+@media (max-width: 480px){
+  .bm-sync-stats-grid{
+    grid-template-columns:repeat(2, minmax(0, 1fr));
+  }
+  .bm-sync-actions{
+    justify-content:stretch;
+  }
+  .modal.bm-sync-modal-shell button.bm-sync-btn{
+    flex:1 1 auto;
+  }
+}
+`;
+
+function applyBm7SyncModalChrome(modalEl, contentEl, plugin, app, extraCls = "") {
+  const ownerDoc = modalEl?.ownerDocument || (typeof document !== "undefined" ? document : null);
+  if (ownerDoc && ownerDoc.head) {
+    if (!ownerDoc.getElementById("bangumi-score-dashboard-style") && !ownerDoc.getElementById("bm7-base-tokens-modal")) {
+      try {
+        const baseCss = require("./v07-styles-base.js");
+        if (typeof baseCss === "string" && baseCss) {
+          const bSt = ownerDoc.createElement("style");
+          bSt.id = "bm7-base-tokens-modal";
+          bSt.textContent = baseCss;
+          ownerDoc.head.appendChild(bSt);
+        }
+      } catch (_) {}
+    }
+    let st = ownerDoc.getElementById(BM_SYNC_MODAL_STYLE_ID);
+    if (!st) {
+      st = ownerDoc.createElement("style");
+      st.id = BM_SYNC_MODAL_STYLE_ID;
+      ownerDoc.head.appendChild(st);
+    }
+    if (st.textContent !== BM_SYNC_MODAL_CSS) {
+      st.textContent = BM_SYNC_MODAL_CSS;
+    }
+  }
+  const resolvedPlugin = plugin || app?.plugins?.plugins?.["bangumi-manager"] || null;
+  const appearance = v07Themes.normalizeAppearance(resolvedPlugin?.settings?.archiveAppearance);
+  const domRoot = ownerDoc?.querySelector?.(".bm7-root") || (typeof document !== "undefined" ? document.querySelector(".bm7-root") : null);
+  const activeTheme = appearance.theme || (domRoot && domRoot.getAttribute("data-bm7-theme")) || "follow";
+  const activeMotion = (appearance.motion ? "on" : "off") || (domRoot && domRoot.getAttribute("data-bm7-motion")) || "off";
+  const activeTier = appearance.motionLevel || (domRoot && domRoot.getAttribute("data-bm7-motion-tier")) || (activeMotion === "off" ? "off" : "full");
+
+  if (modalEl) {
+    modalEl.classList.add("bm7-root", "bm-sync-modal-shell");
+    if (extraCls) modalEl.classList.add(extraCls);
+    modalEl.setAttribute("data-bm7-theme", activeTheme);
+    modalEl.setAttribute("data-bm7-motion", activeMotion);
+    modalEl.setAttribute("data-bm7-motion-tier", activeTier);
+  }
+  if (contentEl) {
+    contentEl.classList.add("bm-sync-modal-body");
+  }
+}
+
 var ScoreDataRefreshPromptModal = class extends Modal {
   constructor(app, noteCount, onResolve) {
     super(app);
@@ -78,40 +380,35 @@ var ScoreDataRefreshPromptModal = class extends Modal {
   }
 
   onOpen() {
-    const { contentEl } = this;
+    const { contentEl, modalEl } = this;
     contentEl.empty();
+    applyBm7SyncModalChrome(modalEl, contentEl, null, this.app);
 
-    contentEl.createEl("h2", {
-      text: "更新评分数据"
-    });
+    const head = contentEl.createDiv("bm-sync-head");
+    const ico = head.createSpan({ cls: "bm-sync-head-ico" });
+    ico.appendChild(v07Core.icon("refresh", 17));
+    head.createEl("h2", { cls: "bm-sync-title", text: "更新评分数据" });
 
     contentEl.createEl("p", {
-      text:
-        "检测到 " +
-        this.noteCount +
-        " 篇 Bangumi 动画笔记。是否立即读取评分数据？"
+      cls: "bm-sync-desc",
+      text: `检测到 ${this.noteCount} 篇 Bangumi 动画笔记。是否立即同步最新评分数据？`
     });
 
-    const label = contentEl.createEl("label");
-    label.style.display = "block";
-    label.style.margin = "16px 0";
+    const label = contentEl.createEl("label", { cls: "bm-sync-check-row" });
+    const checkbox = label.createEl("input", { type: "checkbox" });
+    label.createSpan({ text: "记住我的选择，以后不再询问" });
 
-    const checkbox = label.createEl("input");
-    checkbox.type = "checkbox";
-    label.appendText(" 记住我的选择，以后不再询问");
-
-    const actions = contentEl.createDiv();
-    actions.style.display = "flex";
-    actions.style.gap = "8px";
-    actions.style.justifyContent = "flex-end";
-
+    const actions = contentEl.createDiv("bm-sync-actions");
     const laterButton = actions.createEl("button", {
+      cls: "bm-sync-btn",
+      attr: { type: "button" },
       text: "稍后更新"
     });
-
     const updateButton = actions.createEl("button", {
-      text: "立即更新"
+      cls: "bm-sync-btn is-primary",
+      attr: { type: "button" }
     });
+    v07Core.setBtnIconLabel(updateButton, "refresh", "立即更新", 13);
 
     laterButton.onclick = () => {
       this.resolve("later", checkbox.checked);
@@ -144,6 +441,7 @@ class RatingSyncProgressModal extends Modal {
   }
 
   onOpen() {
+    applyBm7SyncModalChrome(this.modalEl, this.contentEl, this.plugin, this.app);
     this.render();
 
     if (
@@ -168,66 +466,88 @@ class RatingSyncProgressModal extends Modal {
     const { contentEl } = this;
 
     contentEl.empty();
-
-    contentEl.createEl("h2", {
-      text: "评分同步进度"
-    });
+    const head = contentEl.createDiv("bm-sync-head");
+    const ico = head.createSpan({ cls: "bm-sync-head-ico" });
+    ico.appendChild(v07Core.icon("trend", 17));
+    head.createEl("h2", { cls: "bm-sync-title", text: "评分同步进度" });
 
     if (!task) {
       contentEl.createEl("p", {
-        text: "没有正在运行的评分同步任务。"
+        cls: "bm-sync-desc",
+        text: "当前没有正在运行的评分同步任务。"
       });
+      const act = contentEl.createDiv("bm-sync-actions");
+      const okBtn = act.createEl("button", {
+        cls: "bm-sync-btn is-primary",
+        attr: { type: "button" },
+        text: "关闭"
+      });
+      okBtn.onclick = () => {
+        this.allowClose = true;
+        this.close();
+      };
       return;
     }
 
-    contentEl.createEl("p", {
-      text: task.phase || "正在准备"
+    const totalBase = Math.max(1, Number(task.requested) || Number(task.scanned) || 1);
+    const doneNum = (Number(task.completed) || 0) + (Number(task.failed) || 0) + (Number(task.timedOut) || 0) + (Number(task.noData) || 0);
+    const pct = task.running ? Math.min(99, Math.round((doneNum / totalBase) * 100)) : 100;
+
+    const card = contentEl.createDiv("bm-sync-card");
+    const phaseRow = card.createDiv("bm-sync-phase");
+    phaseRow.createSpan({ text: task.phase || "正在准备" });
+    phaseRow.createSpan({
+      cls: "bm7-num",
+      attr: { style: "font-size:12.5px;color:var(--bm7-accent);" },
+      text: `${pct}%`
     });
+    const track = card.createDiv("bm-sync-progress-track");
+    const fill = track.createDiv("bm-sync-progress-fill");
+    fill.style.width = `${pct}%`;
 
-    const current = task.currentName
-      ? "当前：" + task.currentName
-      : "";
-
-    if (current) {
-      contentEl.createEl("p", {
-        text: current
+    if (task.currentName) {
+      card.createDiv({
+        cls: "bm-sync-current",
+        text: `正在读取：${task.currentName}`
       });
     }
 
-    const stats = [
-      "扫描笔记：" + task.scanned,
-      "详情请求：" + task.requested,
-      "已完成：" + task.completed,
-      "失败：" + task.failed,
-      "超时：" + task.timedOut,
-      "无数据：" + task.noData
+    const statsGrid = contentEl.createDiv("bm-sync-stats-grid");
+    const statDefs = [
+      { k: "扫描笔记", v: task.scanned || 0, cls: "" },
+      { k: "详情请求", v: task.requested || 0, cls: "" },
+      { k: "已完成", v: task.completed || 0, cls: "is-ok" },
+      { k: "无数据", v: task.noData || 0, cls: "" },
+      { k: "超时", v: task.timedOut || 0, cls: Number(task.timedOut) > 0 ? "is-warn" : "" },
+      { k: "失败", v: task.failed || 0, cls: Number(task.failed) > 0 ? "is-err" : "" }
     ];
-
-    contentEl.createEl("p", {
-      text: stats.join("，")
-    });
+    for (const s of statDefs) {
+      const cell = statsGrid.createDiv("bm-sync-stat-cell");
+      cell.createSpan({ cls: "bm-sync-stat-k", text: s.k });
+      cell.createSpan({ cls: `bm-sync-stat-v ${s.cls}`.trim(), text: String(s.v) });
+    }
 
     if (task.pauseRequested && task.running) {
-      contentEl.createEl("p", {
-        text: "已暂停后续请求，等待停止决定。"
+      contentEl.createDiv({
+        cls: "bm-sync-note-banner",
+        text: "已暂停后续请求，等待你的停止决定。"
       });
     } else if (task.stopRequested && task.running) {
-      contentEl.createEl("p", {
+      contentEl.createDiv({
+        cls: "bm-sync-note-banner",
         text: task.stopMode === "commit"
-          ? "正在保存已获取结果并停止。"
-          : "正在停止并放弃本次结果。"
+          ? "正在保存已获取结果并停止同步…"
+          : "正在停止同步并放弃本次结果…"
       });
     }
 
-    const actions = contentEl.createDiv();
-    actions.style.display = "flex";
-    actions.style.gap = "8px";
-    actions.style.justifyContent = "flex-end";
-
+    const actions = contentEl.createDiv("bm-sync-actions");
     if (task.running) {
       const stopButton = actions.createEl("button", {
-        text: "停止同步"
+        cls: "bm-sync-btn is-danger",
+        attr: { type: "button" }
       });
+      v07Core.setBtnIconLabel(stopButton, "pause", "停止同步", 13);
 
       stopButton.onclick = () => {
         if (this.closeRequested) {
@@ -249,7 +569,9 @@ class RatingSyncProgressModal extends Modal {
       };
     } else {
       const closeButton = actions.createEl("button", {
-        text: "关闭"
+        cls: "bm-sync-btn is-primary",
+        attr: { type: "button" },
+        text: "完成并关闭"
       });
 
       closeButton.onclick = () => {
@@ -308,29 +630,30 @@ class RatingSyncCloseModal extends Modal {
   }
 
   onOpen() {
-    const { contentEl } = this;
-
+    const { contentEl, modalEl } = this;
     contentEl.empty();
+    applyBm7SyncModalChrome(modalEl, contentEl, this.plugin, this.app);
 
-    contentEl.createEl("h2", {
-      text: "关闭评分同步进度"
-    });
+    const head = contentEl.createDiv("bm-sync-head");
+    const ico = head.createSpan({ cls: "bm-sync-head-ico is-warn" });
+    ico.appendChild(v07Core.icon("info", 17));
+    head.createEl("h2", { cls: "bm-sync-title", text: "关闭评分同步进度" });
 
     contentEl.createEl("p", {
-      text: "同步任务仍在运行。请选择关闭窗口后的处理方式。"
+      cls: "bm-sync-desc",
+      text: "评分同步任务仍在运行。你可以关闭窗口让它在后台继续，也可以立即停止后续请求。"
     });
 
-    const actions = contentEl.createDiv();
-    actions.style.display = "flex";
-    actions.style.gap = "8px";
-    actions.style.justifyContent = "flex-end";
-
-    const backgroundButton = actions.createEl("button", {
-      text: "关闭窗口，后台继续"
-    });
-
+    const actions = contentEl.createDiv("bm-sync-actions");
     const stopButton = actions.createEl("button", {
+      cls: "bm-sync-btn is-danger",
+      attr: { type: "button" },
       text: "停止后续同步"
+    });
+    const backgroundButton = actions.createEl("button", {
+      cls: "bm-sync-btn is-primary",
+      attr: { type: "button" },
+      text: "关闭窗口，后台继续"
     });
 
     backgroundButton.onclick = () => {
@@ -362,54 +685,57 @@ class RatingSyncStopModal extends Modal {
   }
 
   onOpen() {
-    this.plugin.ratingSync.pauseForDecision();
+    if (this.plugin?.ratingSync && typeof this.plugin.ratingSync.pauseForDecision === "function") {
+      this.plugin.ratingSync.pauseForDecision();
+    }
 
-    const { contentEl } = this;
-
+    const { contentEl, modalEl } = this;
     contentEl.empty();
+    applyBm7SyncModalChrome(modalEl, contentEl, this.plugin, this.app);
 
-    contentEl.createEl("h2", {
-      text: "停止评分同步"
-    });
+    const head = contentEl.createDiv("bm-sync-head");
+    const ico = head.createSpan({ cls: "bm-sync-head-ico is-danger" });
+    ico.appendChild(v07Core.icon("alert", 17));
+    head.createEl("h2", { cls: "bm-sync-title", text: "停止评分同步" });
 
     contentEl.createEl("p", {
-      text: "停止后，已经取得的网络结果可以保存，也可以全部放弃。"
+      cls: "bm-sync-desc",
+      text: "已暂停后续网络请求。停止后，已经取得的评分结果可以选择保留写入，也可以全部放弃。"
     });
 
-    const actions = contentEl.createDiv();
-    actions.style.display = "flex";
-    actions.style.gap = "8px";
-    actions.style.flexWrap = "wrap";
-    actions.style.justifyContent = "flex-end";
-
-    const continueButton = actions.createEl("button", {
-      text: "继续同步"
+    const actions = contentEl.createDiv("bm-sync-actions");
+    const discardButton = actions.createEl("button", {
+      cls: "bm-sync-btn is-danger",
+      attr: { type: "button" },
+      text: "放弃本次结果并停止"
     });
-
     const saveButton = actions.createEl("button", {
+      cls: "bm-sync-btn",
+      attr: { type: "button" },
       text: "保存已获取结果并停止"
     });
-
-    const discardButton = actions.createEl("button", {
-      text: "放弃本次结果并停止"
+    const continueButton = actions.createEl("button", {
+      cls: "bm-sync-btn is-primary",
+      attr: { type: "button" },
+      text: "继续同步"
     });
 
     continueButton.onclick = () => {
       this.resolved = true;
-      this.plugin.ratingSync.resumeAfterDecision();
+      this.plugin.ratingSync?.resumeAfterDecision?.();
       this.close();
-      this.onContinue();
+      if (typeof this.onContinue === "function") this.onContinue();
     };
 
     saveButton.onclick = () => {
       this.resolved = true;
-      this.plugin.ratingSync.requestStop("commit");
+      this.plugin.ratingSync?.requestStop?.("commit");
       this.close();
     };
 
     discardButton.onclick = () => {
       this.resolved = true;
-      this.plugin.ratingSync.requestStop("discard");
+      this.plugin.ratingSync?.requestStop?.("discard");
       this.close();
     };
   }
@@ -417,8 +743,8 @@ class RatingSyncStopModal extends Modal {
   onClose() {
     if (!this.resolved) {
       this.resolved = true;
-      this.plugin.ratingSync.resumeAfterDecision();
-      this.onContinue();
+      this.plugin.ratingSync?.resumeAfterDecision?.();
+      if (typeof this.onContinue === "function") this.onContinue();
     }
 
     this.contentEl.empty();
@@ -433,6 +759,7 @@ class PathMigrationStatusModal extends Modal {
   }
 
   onOpen() {
+    applyBm7SyncModalChrome(this.modalEl, this.contentEl, this.plugin, this.app, "is-wide");
     this.render();
     if (this.plugin && typeof this.plugin.onPathMigrationChange === "function") {
       this.unsubscribe = this.plugin.onPathMigrationChange(() => {
@@ -444,11 +771,11 @@ class PathMigrationStatusModal extends Modal {
   render() {
     const { contentEl } = this;
     contentEl.empty();
-    contentEl.style.maxWidth = "640px";
 
-    contentEl.createEl("h2", {
-      text: "路径自动迁移状态"
-    });
+    const head = contentEl.createDiv("bm-sync-head");
+    const ico = head.createSpan({ cls: "bm-sync-head-ico" });
+    ico.appendChild(v07Core.icon("folder", 17));
+    head.createEl("h2", { cls: "bm-sync-title", text: "路径自动迁移状态" });
 
     const snap =
       this.plugin && typeof this.plugin.getPathMigrationSnapshot === "function"
@@ -456,106 +783,79 @@ class PathMigrationStatusModal extends Modal {
         : { status: "idle", logs: [] };
 
     const statusBadgeMap = {
-      idle: { text: "空闲（尚未执行过迁移或等待路径变更）", color: "var(--text-muted)" },
-      running: { text: "正在迁移中…", color: "#d9822b" },
-      completed: { text: "✓ 迁移已完成", color: "#2e8b57" },
-      failed: { text: "✕ 迁移失败", color: "#c94a4a" }
+      idle: { text: "空闲（尚未执行过迁移或等待路径变更）", color: "var(--bm7-ink-2)" },
+      running: { text: "正在迁移中…", color: "var(--bm7-gold)" },
+      completed: { text: "迁移已完成", color: "var(--bm7-ok)" },
+      failed: { text: "迁移未完成", color: "var(--bm7-live)" }
     };
     const badgeInfo = statusBadgeMap[snap.status] || statusBadgeMap.idle;
 
-    const summaryBox = contentEl.createDiv();
-    summaryBox.style.padding = "12px 14px";
-    summaryBox.style.borderRadius = "8px";
-    summaryBox.style.border = "1px solid var(--background-modifier-border)";
-    summaryBox.style.background = "var(--background-secondary)";
-    summaryBox.style.marginBottom = "12px";
-
+    const summaryBox = contentEl.createDiv("bm-sync-card");
     const stateLine = summaryBox.createDiv({
+      cls: "bm-sync-phase",
       text: `当前状态：${badgeInfo.text}`
     });
-    stateLine.style.fontWeight = "700";
-    stateLine.style.fontSize = "14px";
     stateLine.style.color = badgeInfo.color;
-    stateLine.style.marginBottom = "6px";
 
     if (snap.categoryLabel || snap.oldPath || snap.newPath) {
-      const routeLine = summaryBox.createDiv({
-        text: `最近任务：${snap.categoryLabel || "目录迁移"} （${snap.oldPath || "—"}  →  ${snap.newPath || "—"}）`
+      summaryBox.createDiv({
+        cls: "bm-sync-current",
+        text: `最近任务：${snap.categoryLabel || "目录迁移"}（${snap.oldPath || "—"} → ${snap.newPath || "—"}）`
       });
-      routeLine.style.fontSize = "12.5px";
-      routeLine.style.color = "var(--text-normal)";
-      routeLine.style.marginBottom = "4px";
     }
 
     if (snap.status !== "idle") {
-      const statsLine = summaryBox.createDiv({
+      summaryBox.createDiv({
+        cls: "bm-sync-current",
         text: `进度：${snap.processed || 0} / ${snap.total || 0} 项 · 已移动文件：${snap.movedFiles || 0} 个 · 已更新笔记引用：${snap.updatedNotes || 0} 篇 · 失败：${snap.failed || 0} 个`
       });
-      statsLine.style.fontSize = "12px";
-      statsLine.style.color = "var(--text-muted)";
 
       if (snap.status === "running" && snap.total > 0) {
-        const barOuter = summaryBox.createDiv();
-        barOuter.style.height = "6px";
-        barOuter.style.borderRadius = "999px";
-        barOuter.style.background = "var(--background-modifier-border)";
-        barOuter.style.marginTop = "8px";
-        barOuter.style.overflow = "hidden";
-        const barInner = barOuter.createDiv();
+        const barOuter = summaryBox.createDiv("bm-sync-progress-track");
+        const barInner = barOuter.createDiv("bm-sync-progress-fill");
         const pct = Math.min(100, Math.round(((snap.processed || 0) / snap.total) * 100));
         barInner.style.width = `${pct}%`;
-        barInner.style.height = "100%";
-        barInner.style.background = "linear-gradient(90deg, #8f683d, #2e8b57)";
       }
 
       if (snap.currentItem) {
-        const curLine = summaryBox.createDiv({
+        summaryBox.createDiv({
+          cls: "bm-sync-current",
           text: `正在处理：${snap.currentItem}`
         });
-        curLine.style.fontSize = "11.5px";
-        curLine.style.color = "var(--text-muted)";
-        curLine.style.marginTop = "6px";
       }
 
       if (snap.lastError) {
         const errLine = summaryBox.createDiv({
+          cls: "bm-sync-current",
           text: `错误信息：${snap.lastError}`
         });
-        errLine.style.fontSize = "12px";
-        errLine.style.color = "#c94a4a";
-        errLine.style.marginTop = "6px";
+        errLine.style.color = "var(--bm7-live)";
       }
     }
 
     const logs = Array.isArray(snap.logs) ? snap.logs : [];
     if (logs.length > 0) {
       contentEl.createEl("h4", {
+        attr: { style: "margin:2px 0 -4px;font-size:13px;color:var(--bm7-ink);" },
         text: "最近迁移日志"
-      }).style.margin = "10px 0 6px";
-      const logBox = contentEl.createDiv();
-      logBox.style.maxHeight = "220px";
-      logBox.style.overflowY = "auto";
-      logBox.style.padding = "8px 10px";
-      logBox.style.borderRadius = "6px";
-      logBox.style.border = "1px solid var(--background-modifier-border)";
-      logBox.style.background = "var(--background-primary)";
-      logBox.style.fontSize = "11.5px";
-      logBox.style.lineHeight = "1.55";
+      });
+      const logBox = contentEl.createDiv("bm-sync-log-box");
       for (const entry of logs) {
         const row = logBox.createDiv();
         const timeStr = entry.ts ? new Date(entry.ts).toLocaleTimeString() : "";
         row.textContent = `[${timeStr}] ${entry.text}`;
-        if (entry.level === "error") row.style.color = "#c94a4a";
-        else if (entry.level === "success") row.style.color = "#2e8b57";
-        else row.style.color = "var(--text-muted)";
+        if (entry.level === "error") row.style.color = "var(--bm7-live)";
+        else if (entry.level === "success") row.style.color = "var(--bm7-ok)";
+        else row.style.color = "var(--bm7-ink-2)";
       }
     }
 
-    const actions = contentEl.createDiv();
-    actions.style.display = "flex";
-    actions.style.justifyContent = "flex-end";
-    actions.style.marginTop = "14px";
-    const closeBtn = actions.createEl("button", { text: "关闭", cls: "mod-cta" });
+    const actions = contentEl.createDiv("bm-sync-actions");
+    const closeBtn = actions.createEl("button", {
+      cls: "bm-sync-btn is-primary",
+      attr: { type: "button" },
+      text: "关闭"
+    });
     closeBtn.onclick = () => this.close();
   }
 
@@ -840,6 +1140,12 @@ module.exports = function createSettingsTabClass({
     ["观片手札", "手札", "手记", "review", "gpsz"],
     ["洛琪希", "roxy", "lqx", "看板娘", "kbn"],
     ["qbittorrent", "qb"],
+    ["webui", "qb webui", "qbittorrent webui"],
+    ["motrix", "aria2", "rpc", "json-rpc"],
+    ["比特彗星", "bitcomet"],
+    ["迅雷", "thunder"],
+    ["fdm", "free download manager"],
+    ["首屏板块", "版面显示", "次级板块"],
     ["漫猫", "comicat"],
     ["蜜柑", "mikan"],
     ["番剧档案馆", "档案馆", "dag"],
@@ -4238,8 +4544,8 @@ module.exports = function createSettingsTabClass({
       .setName(isMobile ? "启用追番资源检索与磁力复制助手" : "启用追番下载与单集 RSS 助手")
       .setDesc(
         isMobile
-          ? "在番剧档案馆「追番」、封面视图与列表视图中显示「⬇ 下载」按钮，支持在手机端检索剧集磁力链接、一键复制磁力或直接唤起手机下载 App（迅雷 / 夸克 / 115 / Flud 等）。"
-          : "在番剧档案馆「追番」、封面视图与列表视图中显示「⬇ 下载/RSS」按钮，支持在 Obsidian 内直接选择发布源、核验每集唯一 RSS 并启动下载。"
+          ? "在番剧档案馆「追番」、封面视图与列表视图中显示「下载」按钮，支持在手机端检索剧集磁力链接、一键复制磁力或直接唤起手机下载 App（迅雷 / 夸克 / 115 / Flud 等）。"
+          : "在番剧档案馆「追番」、封面视图与列表视图中显示「下载 / 自动追更」按钮，支持在 Obsidian 内直接选择发布源、核验每集唯一 RSS 并启动下载。"
       )
       .addToggle((toggle) => {
         toggle.setValue(this.plugin.settings.enableDownloadAssistant !== false);
@@ -4291,7 +4597,210 @@ module.exports = function createSettingsTabClass({
                 }
               });
           });
+      }
 
+      new Setting(container)
+        .setName("默认下载方式")
+        .setDesc(
+          isMobile
+            ? "选择手机端点击下载时的默认动作：复制净化磁力（通用网盘/下载 App），或通过局域网 WebUI / RPC 直投至电脑端。"
+            : "选择默认的下载工具档位：第一档（qBittorrent / Motrix / Aria2）自动建目录直存并支持自动追更；第二档（比特彗星 / 迅雷 / FDM）唤起客户端并自动复制番剧路径；第三档复制纯净磁力。单部番剧可在下载弹窗内独立覆写。"
+        )
+        .addDropdown((dd) => {
+          if (isMobile) {
+            dd.addOptions({
+              magnet_copy: "网盘离线 / 纯净磁力复制（移动端推荐）",
+              aria2_rpc: "Motrix / Aria2（局域网 RPC 直连）",
+              qb_webui: "qBittorrent WebUI（局域网直连）"
+            });
+          } else {
+            dd.addOptions({
+              auto: "自动探测推荐（优先本机直连下载器）",
+              qb_cli: "qBittorrent · 本地程序（直连落盘 + 自动追更）",
+              qb_webui: "qBittorrent WebUI（HTTP API 直连落盘 + 自动追更）",
+              aria2_rpc: "Motrix / Aria2（JSON-RPC 直连落盘 + 自动追更）",
+              bitcomet: "比特彗星 BitComet（唤起客户端 + 自动复制路径）",
+              thunder: "迅雷（唤起客户端 + 自动复制路径）",
+              fdm: "FDM（唤起客户端 + 自动复制路径）",
+              system_bt: "系统默认 BT 工具（唤起客户端 + 自动复制路径）",
+              magnet_copy: "网盘离线 / 仅复制磁力（夸克 / 115 / PikPak）"
+            });
+          }
+          const curVal = String(this.plugin.settings.defaultDownloaderId || (isMobile ? "magnet_copy" : "auto"));
+          dd.setValue(isMobile && !["magnet_copy", "aria2_rpc", "qb_webui"].includes(curVal) ? "magnet_copy" : curVal);
+          dd.onChange(async (value) => {
+            this.plugin.settings.defaultDownloaderId = value;
+            await this.plugin.saveSettings();
+            this.display();
+          });
+        });
+
+      const selectedDownloaderId = String(this.plugin.settings.defaultDownloaderId || (isMobile ? "magnet_copy" : "auto"));
+
+      if (selectedDownloaderId === "qb_webui") {
+        new Setting(container)
+          .setName("qBittorrent WebUI 地址")
+          .setDesc("填写本机或局域网 qBittorrent 的 WebUI 地址（默认 http://127.0.0.1:8080；回环地址自动直连不走代理）。")
+          .addText((text) => {
+            text.setPlaceholder("http://127.0.0.1:8080");
+            text.inputEl.style.minWidth = "224px";
+            text.setValue(String(this.plugin.settings.qbWebUiUrl || "http://127.0.0.1:8080"));
+            text.onChange(async (val) => {
+              this.plugin.settings.qbWebUiUrl = val.trim() || "http://127.0.0.1:8080";
+              await this.plugin.saveSettings();
+            });
+          })
+          .addButton((btn) => {
+            btn.setButtonText("测试连接").onClick(async () => {
+              btn.setDisabled(true);
+              btn.setButtonText("测试中…");
+              const res = await downloaderAdapters.testDownloaderConnection(this.plugin, "qb_webui");
+              btn.setDisabled(false);
+              btn.setButtonText("测试连接");
+              new Notice(res.message, res.ok ? 4000 : 5500);
+            });
+          });
+
+        new Setting(container)
+          .setName("qBittorrent WebUI 账号与密码（可选）")
+          .setDesc("若在 qBittorrent 中勾选了「对本地主机客户端跳过身份验证」，两项均可留空。")
+          .addText((text) => {
+            text.setPlaceholder("用户名（可选）");
+            text.setValue(String(this.plugin.settings.qbWebUiUsername || ""));
+            text.onChange(async (val) => {
+              this.plugin.settings.qbWebUiUsername = val.trim();
+              await this.plugin.saveSettings();
+            });
+          })
+          .addText((text) => {
+            text.setPlaceholder("密码（可选）");
+            text.inputEl.type = "password";
+            text.setValue(String(this.plugin.settings.qbWebUiPassword || ""));
+            text.onChange(async (val) => {
+              this.plugin.settings.qbWebUiPassword = val;
+              await this.plugin.saveSettings();
+            });
+          });
+      }
+
+      if (selectedDownloaderId === "aria2_rpc") {
+        new Setting(container)
+          .setName("Aria2 / Motrix 端口预设")
+          .setDesc("一键切换 Motrix 默认端口 (16800) 或标准 Aria2 端口 (6800)，也可选择自定义接口地址。")
+          .addDropdown((dd) => {
+            dd.addOptions({
+              motrix: "Motrix（http://127.0.0.1:16800/jsonrpc）",
+              aria2: "Aria2（http://127.0.0.1:6800/jsonrpc）",
+              custom: "自定义 JSON-RPC 地址"
+            });
+            dd.setValue(String(this.plugin.settings.aria2RpcPreset || "motrix"));
+            dd.onChange(async (val) => {
+              this.plugin.settings.aria2RpcPreset = val;
+              if (val === "motrix") {
+                this.plugin.settings.aria2RpcUrl = downloaderAdapters.ARIA2_PRESETS.motrix.url;
+              } else if (val === "aria2") {
+                this.plugin.settings.aria2RpcUrl = downloaderAdapters.ARIA2_PRESETS.aria2.url;
+              }
+              await this.plugin.saveSettings();
+              this.display();
+            });
+          });
+
+        new Setting(container)
+          .setName("JSON-RPC 接口地址")
+          .setDesc("本机回环地址会自动绕开系统代理直连；支持优先投递预取种子文件与自动指定番剧目录。")
+          .addText((text) => {
+            text.setPlaceholder("http://127.0.0.1:16800/jsonrpc");
+            text.inputEl.style.minWidth = "236px";
+            text.setValue(downloaderAdapters.getEffectiveAria2RpcUrl(this.plugin));
+            text.onChange(async (val) => {
+              this.plugin.settings.aria2RpcUrl = val.trim();
+              await this.plugin.saveSettings();
+            });
+          })
+          .addButton((btn) => {
+            btn.setButtonText("测试连接").onClick(async () => {
+              btn.setDisabled(true);
+              btn.setButtonText("测试中…");
+              const res = await downloaderAdapters.testDownloaderConnection(this.plugin, "aria2_rpc");
+              btn.setDisabled(false);
+              btn.setButtonText("测试连接");
+              new Notice(res.message, res.ok ? 4000 : 5500);
+            });
+          });
+
+        new Setting(container)
+          .setName("RPC 密钥（可选）")
+          .setDesc("如果 Motrix 或 Aria2 设置了 RPC Secret，请填在这里（无需手写 token: 前缀）；未设密码请留空。")
+          .addText((text) => {
+            text.setPlaceholder("留空表示无密钥");
+            text.inputEl.type = "password";
+            text.setValue(String(this.plugin.settings.aria2RpcSecret || ""));
+            text.onChange(async (val) => {
+              this.plugin.settings.aria2RpcSecret = val.trim();
+              await this.plugin.saveSettings();
+            });
+          });
+      }
+
+      new Setting(container)
+        .setName("下载弹窗默认视图")
+        .setDesc("仅影响打开下载弹窗时的初始视图，弹窗右上角随时可零重请求无损切换。")
+        .addDropdown((dd) => {
+          dd.addOptions({
+            quick: "快速模式 · 片源点映单（推荐）",
+            pro: "专业模式 · 完整诊断与检索"
+          });
+          dd.setValue(this.plugin.settings.downloadUiMode === "pro" ? "pro" : "quick");
+          dd.onChange(async (val) => {
+            this.plugin.settings.downloadUiMode = val === "pro" ? "pro" : "quick";
+            await this.plugin.saveSettings();
+          });
+        });
+
+      new Setting(container)
+        .setName("全局首选片源规格（语言 / 分辨率 / 封装）")
+        .setDesc("用于片源点映单的智能推荐排序；单部作品可在弹窗内独立微调并一键恢复跟随全局。")
+        .addDropdown((dd) => {
+          dd.addOptions({
+            auto: "语言：自动优选",
+            multi: "语言：简繁内封",
+            chs: "语言：简日",
+            cht: "语言：繁日",
+            raw: "语言：生肉"
+          });
+          dd.setValue(String(this.plugin.settings.preferredLangBucket || "auto"));
+          dd.onChange(async (val) => {
+            this.plugin.settings.preferredLangBucket = val;
+            await this.plugin.saveSettings();
+          });
+        })
+        .addDropdown((dd) => {
+          dd.addOptions({
+            auto: "画质：自动优选",
+            "1080p": "画质：1080p",
+            "2160p": "画质：4K (2160p)"
+          });
+          dd.setValue(String(this.plugin.settings.preferredResolution || "auto"));
+          dd.onChange(async (val) => {
+            this.plugin.settings.preferredResolution = val;
+            await this.plugin.saveSettings();
+          });
+        })
+        .addDropdown((dd) => {
+          dd.addOptions({
+            auto: "封装：自动优选",
+            mkv: "封装：MKV 软字幕",
+            mp4: "封装：MP4"
+          });
+          dd.setValue(String(this.plugin.settings.preferredContainer || "auto"));
+          dd.onChange(async (val) => {
+            this.plugin.settings.preferredContainer = val;
+            await this.plugin.saveSettings();
+          });
+        });
+
+      if (!isMobile) {
         new Setting(container)
           .setName("启用 qBittorrent 客户端联动下载")
           .setDesc(
@@ -4470,6 +4979,31 @@ module.exports = function createSettingsTabClass({
           await this.plugin.refreshOpenDashboardViews();
         });
       });
+
+    this.addScoreSectionTitle(container, "追番首屏次级板块显示");
+    const homeSecDefs = [
+      { key: "live", name: "显示「关注直播间」", desc: "控制追番首屏右侧栏是否展示 B 站关注直播间模块（关闭后布局自动重排）。" },
+      { key: "pick", name: "显示「随机看一集」", desc: "控制追番首屏下方是否展示随机抽选模块（关闭后相邻板块自动拓宽填满）。" },
+      { key: "feed", name: "显示「看番动态」", desc: "控制追番首屏右侧栏是否展示看番动态时间线。" },
+      { key: "lists", name: "显示「个人片单与智能筛选」", desc: "控制追番首屏底部是否展示个人片单与智能筛选区域。" }
+    ];
+    for (const hs of homeSecDefs) {
+      new Setting(container)
+        .setName(hs.name)
+        .setDesc(hs.desc)
+        .addToggle((toggle) => {
+          const curMap = this.plugin.settings.homeStageSections || {};
+          toggle.setValue(curMap[hs.key] !== false);
+          toggle.onChange(async (val) => {
+            if (!this.plugin.settings.homeStageSections || typeof this.plugin.settings.homeStageSections !== "object") {
+              this.plugin.settings.homeStageSections = { live: true, pick: true, feed: true, lists: true };
+            }
+            this.plugin.settings.homeStageSections[hs.key] = Boolean(val);
+            await this.plugin.saveSettings();
+            await this.plugin.refreshOpenDashboardViews();
+          });
+        });
+    }
 
     this.addScoreSectionTitle(container, "Markdown 番剧档案馆快照");
 
@@ -6383,5 +6917,12 @@ await this.saveAndSynchronizeNoteScores();
 
   BangumiManagerSettingTab.scoreSettingFuzzyMatch = scoreSettingFuzzyMatch;
   BangumiManagerSettingTab.isFuzzySubsequence = isFuzzySubsequence;
+  BangumiManagerSettingTab._SyncModals = {
+    ScoreDataRefreshPromptModal,
+    RatingSyncProgressModal,
+    RatingSyncCloseModal,
+    RatingSyncStopModal,
+    PathMigrationStatusModal
+  };
   return BangumiManagerSettingTab;
 };
