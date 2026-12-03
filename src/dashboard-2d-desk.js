@@ -6155,6 +6155,12 @@ async function renderCuratorDesk(plugin, container, options = {}, helpers = {}) 
           } else {
             addItem("打开 Markdown 版快照", "book", () => plugin.openScoreDashboard());
           }
+          if (typeof plugin?.openCurationPosterStudioModal === "function") {
+            addItem("生成私人策展长图", "image", () => plugin.openCurationPosterStudioModal({ vaultAnimeItems: items }));
+          }
+          if (typeof plugin?.openCrossHallAtlasDrawer === "function") {
+            addItem("探索六馆巡礼图谱", "wand", () => plugin.openCrossHallAtlasDrawer(null, { vaultAnimeItems: items, callbacks: getWandCallbacks() }));
+          }
           if (typeof plugin?.openBangumiSyncReconcileModal === "function") {
             addItem("打开双栏校书对账台", "bookOpen", () => plugin.openBangumiSyncReconcileModal());
           }
@@ -6210,8 +6216,8 @@ async function renderCuratorDesk(plugin, container, options = {}, helpers = {}) 
     };
   }
 
-  // v0.9.11 温和的「新版亮点纸签」：仅在已有真实动画馆藏且未读过 0.9.11 时在顶栏下方轻柔展示一次
-  const WHATS_NEW_VERSION = "0.9.11";
+  // v1.0.0 温和的「新版亮点纸签」：仅在已有真实动画馆藏且未读过 1.0.0 时在顶栏下方轻柔展示一次
+  const WHATS_NEW_VERSION = "1.0.0";
   const realAnimeList = items.filter((it) => it && !it.isSamplePreviewItem);
   if (
     !isZeroAnimeOnboarding &&
@@ -6237,7 +6243,7 @@ async function renderCuratorDesk(plugin, container, options = {}, helpers = {}) 
     v07Core.setBtnIconLabel(badge, "sparkles", `v${WHATS_NEW_VERSION}`, 12);
     wnTitleWrap.createEl("h3", {
       cls: "bm9-whatsnew-title",
-      text: "校书与拾音之章 · 双向对账、台词单与护宝锁"
+      text: "典藏加冕礼 · 策展长图、六馆图谱、多轮重刷与 NAS 桥接正式版"
     });
     const closeBtn = wnHead.createEl("button", {
       cls: "bm9-whatsnew-close",
@@ -6250,16 +6256,16 @@ async function renderCuratorDesk(plugin, container, options = {}, helpers = {}) 
     const wnList = wnCard.createEl("ul", { cls: "bm9-whatsnew-list" });
     const highlights = [
       {
-        title: "Bangumi 可选个人令牌与双栏校书对账",
-        desc: "不配令牌照旧零门槛使用；填入可选 PAT 后支持防抖回写与双栏逐条校对，内置「小数分防抹平锁」并 100% 保护本地正文与手札。"
+        title: "六大主题私人策展海报工坊",
+        desc: "在「看番档案详情」随时将本季、年度或殿堂藏品排印为羊皮纸手记、活字书目、胶片放映单等 6 款独立装帧 2x 超清 PNG 长图，纯本地合成导出。"
       },
       {
-        title: "整集交互式剧集台词单与跨番搜台词",
-        desc: "在手札台、追番菜单与音声典藏随时翻看整集台词，支持空降播放、摘入手札与一键存音声，并可在设置按需开启闪卡 / Anki 制卡。"
+        title: "六馆主创与人物巡礼图谱",
+        desc: "点击番剧监督、制作社、声优或角色即可展开原地连续漫游画卷，串联作品年表、同声优角色、手札摘录、画册与可直听台词音声。"
       },
       {
-        title: "v2 洗版升级与护宝锁空间清理",
-        desc: "未看剧集自动拉取 v2 修正版并迁移音声原片引用；清理已看剧集一律进系统回收站，含手札锚点与音声引用的原片由护宝锁默认免删。"
+        title: "多轮重刷历程与可选 NAS 桥接",
+        desc: "二刷/三刷无损写入笔记「重刷记录」并呈现初看→重温评分心境流变；设置页另提供默认折叠的 Emby / Jellyfin 轻量只读串流桥接。"
       }
     ];
     for (const hl of highlights) {
@@ -6271,32 +6277,32 @@ async function renderCuratorDesk(plugin, container, options = {}, helpers = {}) 
     }
 
     const wnActs = wnCard.createDiv("bm9-whatsnew-actions");
-    const trySyncBtn = wnActs.createEl("button", {
+    const tryPosterBtn = wnActs.createEl("button", {
       cls: "bm7-btn is-primary",
       attr: { type: "button" }
     });
-    v07Core.setBtnIconLabel(trySyncBtn, "bookOpen", "打开校书对账台", 13);
-    trySyncBtn.dataset.whatsNewAction = "try-reconcile";
-    trySyncBtn.onclick = () => {
-      if (typeof plugin.openBangumiSyncReconcileModal === "function") {
-        plugin.openBangumiSyncReconcileModal();
+    v07Core.setBtnIconLabel(tryPosterBtn, "image", "生成策展长图", 13);
+    tryPosterBtn.dataset.whatsNewAction = "try-curation-poster";
+    tryPosterBtn.onclick = () => {
+      if (typeof plugin.openCurationPosterStudioModal === "function") {
+        plugin.openCurationPosterStudioModal({ vaultAnimeItems: realAnimeList });
       }
     };
 
-    if (!isMobileTopbar && isDesktopNodeAvailable()) {
-      const trySubBtn = wnActs.createEl("button", {
-        cls: "bm7-btn",
-        attr: { type: "button" }
-      });
-      v07Core.setBtnIconLabel(trySubBtn, "list", "浏览剧集台词单", 13);
-      trySubBtn.dataset.whatsNewAction = "try-subtitles";
-      trySubBtn.onclick = () => {
-        if (typeof plugin.openEpisodeSubtitleTimelineModal === "function") {
-          const focusItem = realAnimeList.find((x) => x.state === "在看") || realAnimeList[0] || null;
-          plugin.openEpisodeSubtitleTimelineModal(focusItem, { allowSwitchAnime: true });
-        }
-      };
-    }
+    const tryAtlasBtn = wnActs.createEl("button", {
+      cls: "bm7-btn",
+      attr: { type: "button" }
+    });
+    v07Core.setBtnIconLabel(tryAtlasBtn, "wand", "探索六馆图谱", 13);
+    tryAtlasBtn.dataset.whatsNewAction = "try-cross-hall-atlas";
+    tryAtlasBtn.onclick = () => {
+      if (typeof plugin.openCrossHallAtlasDrawer === "function") {
+        plugin.openCrossHallAtlasDrawer(null, {
+          vaultAnimeItems: realAnimeList,
+          callbacks: getWandCallbacks()
+        });
+      }
+    };
 
     const okBtn = wnActs.createEl("button", {
       cls: "bm7-btn is-ghost",

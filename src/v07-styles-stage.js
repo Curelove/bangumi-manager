@@ -75,18 +75,19 @@ module.exports = String.raw`
   content:"";position:absolute;left:0;top:10px;bottom:10px;width:3.5px;border-radius:0 4px 4px 0;
   background:var(--bm7-accent);opacity:.82;
 }
-.bm9-whatsnew-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;min-width:0;}
-.bm9-whatsnew-title-wrap{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;}
+.bm9-whatsnew-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:nowrap;min-width:0;}
+.bm9-whatsnew-title-wrap{display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex:1 1 auto;min-width:0;}
 .bm9-whatsnew-badge{
   display:inline-flex;align-items:center;gap:4px;padding:2px 9px;border-radius:999px;
   font-size:12px;font-weight:750;background:var(--bm7-accent);color:var(--bm7-accent-ink);flex-shrink:0;
 }
-.bm9-whatsnew-title{font-size:13.5px;font-weight:750;color:var(--bm7-ink);margin:0;}
+.bm9-whatsnew-title{font-size:13.5px;font-weight:750;color:var(--bm7-ink);margin:0;line-height:1.4;}
 .bm9-whatsnew-close{
   appearance:none !important;-webkit-appearance:none !important;box-shadow:none !important;
   width:28px !important;height:28px !important;min-height:28px !important;padding:0 !important;
   border-radius:8px !important;border:1px solid transparent !important;background:transparent !important;
   color:var(--bm7-ink-2) !important;display:inline-flex !important;align-items:center;justify-content:center;cursor:pointer;
+  flex:0 0 auto !important;flex-shrink:0 !important;
 }
 .bm9-whatsnew-close:hover{background:var(--bm7-surface-3) !important;color:var(--bm7-ink) !important;}
 .bm9-whatsnew-list{
@@ -551,6 +552,29 @@ module.exports = String.raw`
 /* ====================== 暗室惊喜式统计画像抽屉 (.bm7-ins) ====================== */
 .bm7-ins{display:flex;flex-direction:column;gap:18px;padding:20px 20px calc(24px + env(safe-area-inset-bottom));min-width:0;}
 .bm7-ins-head{display:flex;flex-direction:column;gap:12px;padding-right:34px;min-width:0;}
+.bm7-ins-title-row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;min-width:0;}
+.bm100-ins-poster-btn{flex-shrink:0 !important;}
+.bm7-root button.bm7-chip.is-atlas-link{
+  appearance:none !important;-webkit-appearance:none !important;box-shadow:none !important;
+  cursor:pointer !important;height:auto !important;min-height:24px !important;
+  transition:border-color .15s ease,background .15s ease,color .15s ease !important;
+}
+.bm7-root button.bm7-chip.is-atlas-link:hover{
+  border-color:color-mix(in srgb,var(--bm7-accent) 52%,var(--bm7-line)) !important;
+  color:var(--bm7-accent) !important;
+  background:color-mix(in srgb,var(--bm7-accent) 11%,var(--bm7-surface)) !important;
+}
+.bm7-root button.bm7-chip.is-rewatch-badge{
+  appearance:none !important;-webkit-appearance:none !important;box-shadow:none !important;
+  cursor:pointer !important;height:auto !important;min-height:24px !important;
+  display:inline-flex !important;align-items:center !important;gap:4px !important;
+  background:color-mix(in srgb,var(--bm7-gold) 16%,var(--bm7-surface)) !important;
+  border:1px solid color-mix(in srgb,var(--bm7-gold) 44%,var(--bm7-line)) !important;
+  color:var(--bm7-gold) !important;font-weight:700 !important;
+}
+.bm7-root button.bm7-chip.is-rewatch-badge:hover{
+  background:color-mix(in srgb,var(--bm7-gold) 24%,var(--bm7-surface)) !important;
+}
 .bm7-ins-title{margin:0;font-size:19px;font-weight:820;color:var(--bm7-ink);}
 .bm7-ins-sub{margin:-6px 0 0;font-size:12.5px;color:var(--bm7-ink-2);line-height:1.45;}
 .bm7-ins-kpis{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;}

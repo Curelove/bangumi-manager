@@ -1240,7 +1240,11 @@ module.exports = function createSettingsTabClass({
     "对账": ["校书对账台", "Bangumi 个人令牌"],
     "台词": ["剧集台词单", "台词闪卡", "AnkiConnect"],
     "闪卡": ["台词闪卡", "AnkiConnect", "剧集台词单"],
-    anki: ["AnkiConnect", "台词闪卡", "剧集台词单"]
+    anki: ["AnkiConnect", "台词闪卡", "剧集台词单"],
+    nas: ["NAS 媒体库轻量只读桥接", "Emby", "Jellyfin", "串流"],
+    emby: ["NAS 媒体库轻量只读桥接", "Emby", "Jellyfin"],
+    jellyfin: ["NAS 媒体库轻量只读桥接", "Jellyfin", "Emby"],
+    "串流": ["NAS 媒体库轻量只读桥接", "Emby", "Jellyfin"]
   };
 
   // 按用户常见需求跨章汇总（不改动原始页面章节结构）
@@ -1248,13 +1252,13 @@ module.exports = function createSettingsTabClass({
     {
       key: "intent-play",
       label: "播放本地视频",
-      hint: "本地动画目录、视频播放器联动、观片伴随胶囊、FFmpeg 与本地视频更新检查",
+      hint: "本地动画目录、视频播放器联动、观片伴随胶囊、NAS 轻量只读桥接、FFmpeg 与本地视频更新检查",
       match: (rec) => {
         const n = rec.origNameText || "";
         if (/季度视图策略/.test(n)) return false;
         return (
           rec.sectionTitle === "本地播放与状态检查" ||
-          /本地动画根目录|新下载默认保存目录|本地视频关联|FFmpeg|本地视频播放器|自定义视频播放器|立即检查全部本地状态|观片手札图片目录|观片伴随|看番侧边胶囊|自动暂停|断点|看完判定|统一后台进程感知|剧集台词单|台词闪卡|AnkiConnect/.test(n)
+          /本地动画根目录|新下载默认保存目录|本地视频关联|FFmpeg|本地视频播放器|自定义视频播放器|立即检查全部本地状态|观片手札图片目录|观片伴随|看番侧边胶囊|自动暂停|断点|看完判定|统一后台进程感知|剧集台词单|台词闪卡|AnkiConnect|NAS|Emby|Jellyfin|服务器地址|API 密钥|用户 ID/.test(n)
         );
       }
     },
@@ -1494,6 +1498,18 @@ module.exports = function createSettingsTabClass({
       ".bgm-guide-demo-summary::after{content:'展开演示 ▾';font-size:11.5px;font-weight:600;color:#8f683d;flex:0 0 auto;}",
       ".bgm-guide-demo-drawer[open] .bgm-guide-demo-summary{border-bottom:1px solid var(--background-modifier-border);}",
       ".bgm-guide-demo-drawer[open] .bgm-guide-demo-summary::after{content:'收起演示 ▴';}",
+      ".bgm-nas-fold-drawer{margin:10px 0 18px;border-radius:11px;border:1px solid var(--background-modifier-border);background:var(--background-secondary);overflow:hidden;}",
+      ".bgm-nas-fold-summary{cursor:pointer;padding:11px 14px;font-size:13px;font-weight:700;color:var(--text-normal);user-select:none;list-style:none;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;}",
+      ".bgm-nas-fold-summary::-webkit-details-marker{display:none;}",
+      ".bgm-nas-fold-title-wrap{display:inline-flex;align-items:center;gap:8px;min-width:0;flex:1 1 auto;}",
+      ".bgm-nas-fold-pill{font-size:12px;font-weight:600;padding:2px 9px;border-radius:999px;background:var(--background-primary);border:1px solid var(--background-modifier-border);color:var(--text-muted);white-space:nowrap;}",
+      ".bgm-nas-fold-pill.is-on{color:var(--interactive-accent);border-color:color-mix(in srgb,var(--interactive-accent) 42%,var(--background-modifier-border));}",
+      ".bgm-nas-fold-caret{font-size:12px;font-weight:600;color:var(--text-muted);white-space:nowrap;}",
+      ".bgm-nas-fold-drawer[open] .bgm-nas-fold-summary{border-bottom:1px solid var(--background-modifier-border);}",
+      ".bgm-nas-fold-body{padding:6px 14px 12px;background:var(--background-primary);}",
+      ".bgm-nas-status-note{margin:6px 0 2px;padding:8px 11px;border-radius:8px;font-size:12px;line-height:1.5;background:var(--background-secondary);color:var(--text-muted);border:1px solid var(--background-modifier-border);}",
+      ".bgm-nas-status-note.is-ok{color:var(--text-normal);border-color:color-mix(in srgb,var(--interactive-accent) 40%,var(--background-modifier-border));}",
+      ".bgm-nas-status-note.is-err{color:var(--text-error);}",
       ".bgm-guide-demo-body{padding:12px 14px;display:flex;flex-direction:column;gap:14px;background:var(--background-primary);}",
       ".bgm-guide-demo-item{display:flex;flex-direction:column;gap:7px;}",
       ".bgm-guide-demo-caption{font-size:12px;line-height:1.55;color:var(--text-muted);}",
@@ -3268,6 +3284,7 @@ module.exports = function createSettingsTabClass({
       this.addReviewAndPlayerSettings(container, false);
       this.addAnimeCompanionSettings(container, false);
       this.addSubtitleLearningSettings(container, false);
+      this.addNasBridgeSettings(container, false);
       this.addCheckSettings(container);
       this.addSeasonSettings(container);
     }
@@ -3305,6 +3322,7 @@ module.exports = function createSettingsTabClass({
     });
     this.addDisplaySettings(container, { skipHeading: true });
     if (isMobile) {
+      this.addNasBridgeSettings(container, false);
       this.addSeasonSettings(container);
     }
 
@@ -6622,6 +6640,170 @@ await this.saveAndSynchronizeNoteScores();
           await this.plugin.saveSettings();
         });
       });
+  }
+
+  addNasBridgeSettings(container, compact = false, opts = {}) {
+    let nasSvc = null;
+    try {
+      nasSvc = require("./nas-media-bridge-service.js");
+    } catch (_) {}
+    if (!nasSvc) return;
+
+    const cfg = nasSvc.ensureNasBridgeSettings(this.plugin);
+    const details = container.createEl("details", {
+      cls: "bgm-nas-fold-drawer"
+    });
+    details.dataset.settingsGroup = "nas-bridge";
+    if (opts.forceOpen || cfg.enabled === true) {
+      details.open = true;
+    }
+
+    const summary = details.createEl("summary", { cls: "bgm-nas-fold-summary" });
+    const titleWrap = summary.createSpan({ cls: "bgm-nas-fold-title-wrap" });
+    titleWrap.createSpan({ text: "NAS 媒体库轻量只读桥接（Emby / Jellyfin · 可选扩展）" });
+    const pillText = cfg.enabled
+      ? `已开启 · ${nasSvc.getNasServerLabel(cfg.serverType)}${cfg.serverName ? `（${cfg.serverName}）` : ""}`
+      : "默认关闭";
+    titleWrap.createSpan({
+      cls: `bgm-nas-fold-pill ${cfg.enabled ? "is-on" : ""}`,
+      text: pillText
+    });
+    const caretEl = summary.createSpan({
+      cls: "bgm-nas-fold-caret",
+      text: details.open ? "收起 ▴" : "展开配置 ▾"
+    });
+    details.addEventListener("toggle", () => {
+      caretEl.textContent = details.open ? "收起 ▴" : "展开配置 ▾";
+    });
+
+    const body = details.createDiv({ cls: "bgm-nas-fold-body" });
+
+    new Setting(body)
+      .setName("启用 NAS 媒体库轻量只读桥接（默认关闭）")
+      .setDesc(
+        "关闭时零网络请求，不影响本地硬盘追番体验；开启后当本地缺少某集视频时，将只读匹配 Emby / Jellyfin 对应剧集，电脑端直接用外置播放器串流播放（MPV 自动挂伴随管道），移动端在网页端打开。"
+      )
+      .addToggle((toggle) => {
+        toggle.setValue(cfg.enabled === true).onChange(async (value) => {
+          cfg.enabled = Boolean(value);
+          nasSvc.clearNasBridgeCache();
+          await this.plugin.saveSettings();
+          this.display();
+        });
+      });
+
+    new Setting(body)
+      .setName("NAS 媒体服务器类型")
+      .setDesc("选择你自建的媒体库服务类型，两者均仅调用标准只读接口，不改写服务器状态。")
+      .addDropdown((dd) => {
+        dd.addOption("jellyfin", "Jellyfin");
+        dd.addOption("emby", "Emby");
+        dd.setValue(cfg.serverType || "jellyfin");
+        dd.onChange(async (value) => {
+          cfg.serverType = nasSvc.normalizeServerType(value);
+          nasSvc.clearNasBridgeCache();
+          await this.plugin.saveSettings();
+        });
+      });
+
+    new Setting(body)
+      .setName("NAS 服务器地址")
+      .setDesc("填写局域网或反向代理根地址，例如 http://192.168.1.10:8096 或 https://media.example.com。")
+      .addText((text) => {
+        text.setPlaceholder("http://192.168.1.10:8096");
+        text.setValue(cfg.serverUrl || "");
+        text.onChange(async (value) => {
+          cfg.serverUrl = String(value || "").trim();
+          nasSvc.clearNasBridgeCache();
+          await this.plugin.saveSettings();
+        });
+      });
+
+    let apiKeyInputEl = null;
+    let apiKeyVisible = false;
+    const apiKeySetting = new Setting(body)
+      .setName("API 密钥")
+      .setDesc("在 Jellyfin / Emby 控制台 → API 密钥中新建一只读用途密钥；默认以掩码隐藏显示。")
+      .addText((text) => {
+        text.setPlaceholder("粘贴服务器 API Key");
+        text.setValue(cfg.apiKey || "");
+        text.inputEl.type = "password";
+        text.inputEl.autocomplete = "off";
+        apiKeyInputEl = text.inputEl;
+        text.onChange(async (value) => {
+          cfg.apiKey = String(value || "").trim();
+          nasSvc.clearNasBridgeCache();
+          await this.plugin.saveSettings();
+        });
+      });
+    apiKeySetting.addButton((btn) => {
+      btn.setButtonText("显示").onClick(() => {
+        apiKeyVisible = !apiKeyVisible;
+        if (apiKeyInputEl) apiKeyInputEl.type = apiKeyVisible ? "text" : "password";
+        btn.setButtonText(apiKeyVisible ? "隐藏" : "显示");
+      });
+    });
+
+    let userIdTextComp = null;
+    const statusNoteEl = body.createDiv({
+      cls: "bgm-nas-status-note",
+      text: cfg.userId
+        ? `当前已绑定用户 ID：${cfg.userId}${cfg.serverName ? ` · 服务器：${cfg.serverName}` : ""}`
+        : "尚未匹配用户 ID；填写上方地址与 API 密钥后，点击「测试连接并自动匹配用户」即可自动获取。"
+    });
+
+    const userSetting = new Setting(body)
+      .setName("NAS 用户 ID（可留空自动匹配）")
+      .setDesc("点击右侧按钮将自动连通服务器并拉取当前账号的用户 ID，也可手工填入。")
+      .addText((text) => {
+        userIdTextComp = text;
+        text.setPlaceholder("测试连接后自动填入");
+        text.setValue(cfg.userId || "");
+        text.onChange(async (value) => {
+          cfg.userId = String(value || "").trim();
+          nasSvc.clearNasBridgeCache();
+          await this.plugin.saveSettings();
+        });
+      });
+
+    userSetting.addButton((btn) => {
+      btn.setButtonText("测试连接并自动匹配用户").onClick(async () => {
+        btn.setDisabled(true);
+        btn.setButtonText("连接测试中…");
+        statusNoteEl.removeClass("is-ok", "is-err");
+        statusNoteEl.textContent = "正在连通 NAS 媒体服务器并匹配用户…";
+        try {
+          const res = await nasSvc.testNasConnection(this.plugin);
+          if (res && res.ok) {
+            cfg.serverType = res.serverType || cfg.serverType;
+            cfg.serverName = res.serverName || cfg.serverName;
+            cfg.serverId = res.serverId || cfg.serverId;
+            if (res.userId) {
+              cfg.userId = res.userId;
+              if (userIdTextComp) userIdTextComp.setValue(res.userId);
+            }
+            cfg.lastTestedAtMs = Date.now();
+            nasSvc.clearNasBridgeCache();
+            await this.plugin.saveSettings();
+            statusNoteEl.addClass("is-ok");
+            statusNoteEl.textContent = `连接成功：${res.serverName}（${res.serverLabel}${res.version ? ` v${res.version}` : ""}）${
+              res.userId ? ` · 已自动匹配用户「${res.userName || res.userId}」` : " · 服务器未返回用户列表，请手动填入用户 ID"
+            }`;
+            new Notice(`NAS 连接成功：${res.serverName}${res.userName ? `（用户：${res.userName}）` : ""}`, 4200);
+          } else {
+            statusNoteEl.addClass("is-err");
+            statusNoteEl.textContent = res?.error || "连接失败，请核对地址与 API 密钥";
+            new Notice(`NAS 连接失败：${res?.error || "请检查地址与密钥"}`, 4800);
+          }
+        } finally {
+          btn.setDisabled(false);
+          btn.setButtonText("测试连接并自动匹配用户");
+        }
+      });
+    });
+
+    // 把状态提示移至「用户 ID」设置行下方，阅读顺序更自然
+    body.appendChild(statusNoteEl);
   }
 
   addSeasonSettings(container) {

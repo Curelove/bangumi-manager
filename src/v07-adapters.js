@@ -28,6 +28,8 @@ const mediaCompanionCore = require("./media-companion-core.js");
 const broadcastScheduleService = require("./broadcast-schedule-service.js");
 const bangumiApi = require("./bangumi-api.js");
 const noteManager = require("./note-manager.js");
+const rewatchHistoryService = require("./rewatch-history-service.js");
+const nasMediaBridgeService = require("./nas-media-bridge-service.js");
 let _cachedCapsuleSvc = null;
 function getDesktopCapsuleService() {
   if (isMobileEnv()) return null;
@@ -354,6 +356,9 @@ function createAnimeStageContext(plugin, items, deskRuntime = {}) {
     getKey: itemKey,
     getLocal,
     getResumeInfo: (it, epNum) => mediaCompanionCore.getResumePosition(plugin, it, epNum),
+    getRewatchBadge: (it) => rewatchHistoryService.getRewatchBadgeText(it),
+    isNasEnabled: () => nasMediaBridgeService.isNasBridgeEnabled(plugin),
+    resolveNasEpisode: (it, epNum) => nasMediaBridgeService.resolveNasEpisodeForAnime(plugin, it, epNum),
     getAutoFollow: (it) =>
       animeDownloadService && typeof animeDownloadService.getAnimeAutoFollowState === "function"
         ? animeDownloadService.getAnimeAutoFollowState(plugin, it)
@@ -601,8 +606,12 @@ function createAnimeStageContext(plugin, items, deskRuntime = {}) {
                 type: "anime",
                 id: (it.file && it.file.path) || it.name,
                 record: it,
+                item: it,
+                subjectId: it.subjectId || "",
                 title: it.name,
-                studio: it.studio || ""
+                name: it.name,
+                studio: it.studio || "",
+                director: it.director || ""
               },
               items,
               deskRuntime.wandCallbacks || {}
@@ -610,6 +619,31 @@ function createAnimeStageContext(plugin, items, deskRuntime = {}) {
           }
         } catch (_) {}
       },
+      openAtlas: (seed) => {
+        if (typeof plugin?.openCrossHallAtlasDrawer === "function") {
+          plugin.openCrossHallAtlasDrawer(seed, {
+            vaultAnimeItems: items,
+            callbacks: deskRuntime.wandCallbacks || {}
+          });
+        }
+      },
+      openCurationPoster: (opts = {}) => {
+        if (typeof plugin?.openCurationPosterStudioModal === "function") {
+          plugin.openCurationPosterStudioModal(Object.assign({ vaultAnimeItems: items }, opts));
+        }
+      },
+      openRewatch: (it, onDone) => {
+        if (typeof plugin?.openRewatchHistoryModal === "function") {
+          plugin.openRewatchHistoryModal(it, {
+            onChanged: () => {
+              if (typeof onDone === "function") onDone();
+              if (typeof deskRuntime.refreshStage === "function") deskRuntime.refreshStage();
+            }
+          });
+        }
+      },
+      playNas: (it, epNum, resolved) =>
+        nasMediaBridgeService.launchNasEpisodeStream(plugin, it, epNum, { resolved }),
       openCatalog: (query, statusFilter) => {
         if (typeof deskRuntime.switchWorkspaceMode === "function") {
           const navOpts = { scrollToWorkspace: true };

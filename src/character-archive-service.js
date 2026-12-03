@@ -8734,7 +8734,7 @@ function renderCharacterGallerySection(
               .setTitle("查看角色完整档案")
               .onClick(() => openCharacterDetailModal(plugin, ch, vaultAnimeByTitle, onFullRefresh))
           );
-          menu.addItem((mi) => mi.setTitle("查看关联收藏").onClick(triggerCharWand));
+          menu.addItem((mi) => mi.setTitle("六馆巡礼图谱（关联作品与声优）").onClick(triggerCharWand));
           menu.addItem((mi) =>
             mi
               .setTitle("立绘取景 / 换图 / 身高校准")
@@ -8800,7 +8800,35 @@ function renderCharacterGallerySection(
       traitsRow.createSpan({ cls: "curator-char-attr-chip is-eye", text: ch.eyeColor });
     }
     if (ch.cv) {
-      traitsRow.createSpan({ cls: "curator-char-attr-chip is-cv", text: `CV: ${ch.cv}` });
+      const primaryCv = String(ch.cv).split(/[/／、,，;；]+/)[0].trim() || String(ch.cv).trim();
+      const cvChip = traitsRow.createEl("button", {
+        cls: "curator-char-attr-chip is-cv",
+        attr: { type: "button", title: `点击探索声优「${primaryCv}」六馆巡礼图谱` },
+        text: `CV: ${ch.cv}`
+      });
+      cvChip.style.cursor = "pointer";
+      cvChip.onclick = (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const deskRoot = galleryHost.closest(".curator-desk-root");
+        const rt = deskRoot && deskRoot._deskRuntime;
+        multiHallArchiveService.openMagicWandRelationModal(
+          plugin,
+          {
+            type: "cv",
+            name: primaryCv,
+            title: primaryCv,
+            cv: primaryCv
+          },
+          Array.from(vaultAnimeByTitle.values()),
+          {
+            onSwitchMode: rt ? rt.switchWorkspaceMode : null,
+            onFilterCatalog: rt
+              ? (kw) => rt.switchWorkspaceMode("catalog", { searchQuery: kw, scrollToWorkspace: true })
+              : null
+          }
+        );
+      };
     }
     if (ch.birthday) {
       traitsRow.createSpan({ cls: "curator-char-attr-chip", text: ch.birthday });

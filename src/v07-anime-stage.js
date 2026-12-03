@@ -218,9 +218,26 @@ function openAnimeInsightsDrawer(hostRoot, ctx, initialTab = "personal") {
     }
   );
 
+  const posterBtn = actions.openCurationPoster
+    ? button("生成策展海报", {
+        icon: "image",
+        variant: "primary",
+        cls: "bm100-ins-poster-btn",
+        title: "将本季、年度或殿堂藏品生成为私人博物馆出版物风格 2x 高清长图",
+        onClick: () => {
+          close(false);
+          actions.openCurationPoster();
+        }
+      })
+    : null;
+  if (posterBtn) posterBtn.dataset.stageAction = "open-curation-poster";
+
   wrap.append(
     h("header.bm7-ins-head", [
-      h("h3.bm7-ins-title", { text: "看番档案详情" }),
+      h("div.bm7-ins-title-row", [
+        h("h3.bm7-ins-title", { text: "看番档案详情" }),
+        posterBtn
+      ]),
       h("p.bm7-ins-sub", { text: "点击状态分段条可原地展开作品预览；带 ↗ 标记的筛选项将离开当前页，前往「全部番剧」查看结果。" }),
       tabBar
     ]),
@@ -1110,6 +1127,18 @@ function renderAnimeStage(host, ctx) {
           );
         }
 
+        if (actions.openRewatch && item.file && !item.isSamplePreviewItem) {
+          const rwBadge = typeof ctx.getRewatchBadge === "function" ? ctx.getRewatchBadge(item) : "";
+          box.appendChild(
+            menuItem("refresh", rwBadge ? `记录二刷 / 重温历程（${rwBadge}）` : "记录二刷 / 重温历程", () => {
+              close();
+              actions.openRewatch(item, () => {
+                if (onUpdated) onUpdated();
+              });
+            })
+          );
+        }
+
         if (!desktop && actions.openDownload) {
           box.appendChild(
             menuItem("download", "磁力搜索与追番下载助手", () => {
@@ -1159,7 +1188,7 @@ function renderAnimeStage(host, ctx) {
 
         if (actions.openRelations) {
           box.appendChild(
-            menuItem("wand", "关联角色、画集与游戏", () => {
+            menuItem("wand", "六馆巡礼图谱（主创、角色与音声）", () => {
               close();
               actions.openRelations(item);
             })
@@ -1898,12 +1927,85 @@ function renderAnimeStage(host, ctx) {
         setGlowBackdrop(themeRoot, coverUrl, item.name);
       }
 
-      const metaBits = [
-        activeScene !== "watching" && item.state ? (item.state === "抛弃" ? "搁置" : item.state) : "",
-        item.year ? `${item.year}${item.season ? ` · ${String(item.season).replace(/新番$/, "")}` : ""}` : "",
-        item.studio ? String(item.studio).split(/[,，、/]/)[0].trim() : "",
-        item.animeType || ""
-      ].filter(Boolean);
+      const primaryStudio = item.studio ? String(item.studio).split(/[,，、/／]/)[0].trim() : "";
+      const primaryDirector = item.director ? String(item.director).split(/[,，、/／]/)[0].trim() : "";
+      const rewatchBadge = typeof ctx.getRewatchBadge === "function" ? ctx.getRewatchBadge(item) : "";
+
+      const metaChipEls = [];
+      if (activeScene !== "watching" && item.state) {
+        metaChipEls.push(h("span.bm7-chip.is-glass", { text: item.state === "抛弃" ? "搁置" : item.state }));
+      }
+      if (item.year) {
+        metaChipEls.push(
+          h("span.bm7-chip.is-glass", {
+            text: `${item.year}${item.season ? ` · ${String(item.season).replace(/新番$/, "")}` : ""}`
+          })
+        );
+      }
+      if (primaryStudio && primaryStudio !== "未知") {
+        if (actions.openAtlas) {
+          metaChipEls.push(
+            h(
+              "button.bm7-chip.is-glass.is-atlas-link",
+              {
+                attr: { type: "button", title: `点击探索「${primaryStudio}」六馆巡礼图谱` },
+                on: {
+                  click: (ev) => {
+                    ev.stopPropagation();
+                    actions.openAtlas({ type: "studio", name: primaryStudio, title: primaryStudio, studio: primaryStudio });
+                  }
+                }
+              },
+              [h("span", { text: primaryStudio })]
+            )
+          );
+        } else {
+          metaChipEls.push(h("span.bm7-chip.is-glass", { text: primaryStudio }));
+        }
+      }
+      if (primaryDirector && primaryDirector !== "未知" && actions.openAtlas) {
+        metaChipEls.push(
+          h(
+            "button.bm7-chip.is-glass.is-atlas-link",
+            {
+              attr: { type: "button", title: `点击探索监督「${primaryDirector}」六馆巡礼图谱` },
+              on: {
+                click: (ev) => {
+                  ev.stopPropagation();
+                  actions.openAtlas({ type: "director", name: primaryDirector, title: primaryDirector, director: primaryDirector });
+                }
+              }
+            },
+            [h("span", { text: `监督 · ${primaryDirector}` })]
+          )
+        );
+      }
+      if (item.animeType) {
+        metaChipEls.push(h("span.bm7-chip.is-glass", { text: item.animeType }));
+      }
+      if (rewatchBadge) {
+        metaChipEls.push(
+          h(
+            "button.bm7-chip.is-rewatch-badge",
+            {
+              attr: {
+                type: "button",
+                title: "点击查看或记录多轮重刷历程",
+                "data-rewatch-badge": rewatchBadge
+              },
+              on: {
+                click: (ev) => {
+                  ev.stopPropagation();
+                  if (actions.openRewatch) {
+                    actions.openRewatch(item, () => applyItemMutation(item, { rewatchesUpdated: true }));
+                  }
+                }
+              }
+            },
+            [icon("refresh", 11), h("span", { text: rewatchBadge })]
+          )
+        );
+      }
 
       const pubScore = bgmScore(item);
       const pScore = myScore(item);
@@ -2087,6 +2189,44 @@ function renderAnimeStage(host, ctx) {
           ? `第 ${spotIdx + 1} / ${pool.length} 部`
           : "";
 
+      const actionsRowEl = h("div.bm7-hero-actions", [
+        primaryBtn,
+        secondaryBtn,
+        h("div.bm7-hero-tools", [quipToggleBtn, rateBtn, dlBtn, moreBtn])
+      ]);
+
+      // NAS 轻量只读异步探测：仅当用户显式开启 NAS 桥接且本地无该集文件时，命中后诚实升级主按钮为「NAS 播放第 X 集」
+      if (
+        info.next &&
+        !info.hasLocalNext &&
+        typeof ctx.isNasEnabled === "function" &&
+        ctx.isNasEnabled() &&
+        typeof ctx.resolveNasEpisode === "function" &&
+        actions.playNas
+      ) {
+        const probeSeq = (heroArea._bm100NasProbeSeq || 0) + 1;
+        heroArea._bm100NasProbeSeq = probeSeq;
+        ctx
+          .resolveNasEpisode(item, info.next)
+          .then((nasRes) => {
+            if (!nasRes || !nasRes.found) return;
+            if (!actionsRowEl.isConnected || heroArea._bm100NasProbeSeq !== probeSeq) return;
+            if (currentHeroKeyByScene[activeScene] !== key) return;
+            const nasPlayBtn = button(`NAS 播放第 ${nasRes.episodeNumber} 集`, {
+              icon: "play",
+              variant: "primary",
+              title: `通过 ${nasRes.serverLabel}（${nasRes.serverName || nasRes.serverLabel}）串流播放第 ${nasRes.episodeNumber} 集`,
+              onClick: () => actions.playNas(item, nasRes.episodeNumber, nasRes)
+            });
+            nasPlayBtn.dataset.nasPlay = "true";
+            const toolsEl = actionsRowEl.querySelector(".bm7-hero-tools");
+            const nextSecondary = buildMarkNextBtn(false);
+            clear(actionsRowEl);
+            actionsRowEl.append(nasPlayBtn, nextSecondary, toolsEl || h("div.bm7-hero-tools", [quipToggleBtn, rateBtn, dlBtn, moreBtn]));
+          })
+          .catch(() => {});
+      }
+
       const infoCol = h("div.bm7-hero-info", [
         h("div.bm7-hero-head", [
           buildSceneTabs(),
@@ -2099,7 +2239,7 @@ function renderAnimeStage(host, ctx) {
         item.japaneseName && item.japaneseName !== item.name
           ? h("p.bm7-hero-sub", { text: item.japaneseName })
           : null,
-        metaBits.length ? h("div.bm7-chips", metaBits.map((m) => h("span.bm7-chip.is-glass", { text: m }))) : null,
+        metaChipEls.length ? h("div.bm7-chips", metaChipEls) : null,
         h("div.bm7-hero-progress", [
           h("div.bm7-hero-progress-text", [
             h("span.bm7-num.bm7-hero-ep", { text: String(info.watched) }),
@@ -2153,11 +2293,7 @@ function renderAnimeStage(host, ctx) {
           ]),
           episodeStrip(info)
         ]),
-        h("div.bm7-hero-actions", [
-          primaryBtn,
-          secondaryBtn,
-          h("div.bm7-hero-tools", [quipToggleBtn, rateBtn, dlBtn, moreBtn])
-        ]),
+        actionsRowEl,
         quipBar,
         h("div.bm7-hero-foot", [
           activeScene === "downloaded" && local && (local.latestUnwatchedTimeMs || local.latestFileTimeMs)

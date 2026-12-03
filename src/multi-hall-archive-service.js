@@ -762,6 +762,58 @@ function openMagicWandRelationModal(plugin, seed, vaultAnimeItems = [], callback
   if (typeof roxyMascotService.recordWandRelationUsed === "function") {
     roxyMascotService.recordWandRelationUsed(plugin);
   }
+  // v1.0.0 平滑升级：默认委托至「六馆主创与人物巡礼图谱抽屉」（保留原 callbacks 100% 兼容）
+  try {
+    const atlasMod = require("./cross-hall-atlas-drawer.js");
+    if (atlasMod && typeof atlasMod.openCrossHallAtlasDrawer === "function") {
+      const cb = callbacks && typeof callbacks === "object" ? callbacks : {};
+      const itemObj = seed?.item || seed?.record || null;
+      const atlasSeed = Object.assign({}, seed || {}, {
+        type: seed?.type || "anime",
+        name: seed?.name || seed?.title || itemObj?.name || itemObj?.title || "",
+        title: seed?.title || seed?.name || itemObj?.name || itemObj?.title || "",
+        subjectId: seed?.subjectId || itemObj?.subjectId || "",
+        studio: seed?.studio || itemObj?.studio || "",
+        director: seed?.director || itemObj?.director || "",
+        cv: seed?.cv || itemObj?.cv || "",
+        item: itemObj
+      });
+      const mappedCallbacks = Object.assign({}, cb, {
+        onOpenCharacter:
+          cb.onOpenCharacter ||
+          (typeof cb.onSwitchMode === "function"
+            ? (ch) => cb.onSwitchMode("character", { searchQuery: ch?.name || "" })
+            : undefined),
+        onOpenIllustration:
+          cb.onOpenIllustration ||
+          (typeof cb.onSwitchMode === "function"
+            ? (ill) => cb.onSwitchMode("gallery", { searchQuery: ill?.characterName || ill?.title || "" })
+            : undefined),
+        onOpenGame:
+          cb.onOpenGame ||
+          (typeof cb.onSwitchMode === "function"
+            ? (gm) => cb.onSwitchMode("game", { searchQuery: gm?.title || "" })
+            : undefined),
+        onJumpTimestamp:
+          cb.onJumpTimestamp ||
+          (async (animeItem, ep, ts) => {
+            try {
+              const revSvc = require("./review-studio-service.js");
+              if (revSvc && typeof revSvc.launchVideoAtEpisodeAndTimestamp === "function") {
+                await revSvc.launchVideoAtEpisodeAndTimestamp(plugin, animeItem, {
+                  episode: ep,
+                  timestamp: ts
+                });
+              }
+            } catch (_) {}
+          })
+      });
+      return atlasMod.openCrossHallAtlasDrawer(plugin, atlasSeed, vaultAnimeItems, mappedCallbacks);
+    }
+  } catch (atlasErr) {
+    console.warn("[BangumiManager] 委托六馆巡礼图谱抽屉失败，回退兼容弹窗:", atlasErr);
+  }
+
   const modal = new Modal(plugin.app);
   modal.onOpen = () => {
     const { contentEl } = modal;

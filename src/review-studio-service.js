@@ -421,6 +421,19 @@ async function launchVideoAtEpisodeAndTimestamp(plugin, item, options = {}) {
   const seconds = normTs ? noteUtils.parseTimestampToSeconds(normTs) : null;
 
   if (!isDesktopNodeAvailable()) {
+    // 移动端若开启 NAS 桥接，优先尝试在网页端打开对应剧集
+    try {
+      const nasSvc = require("./nas-media-bridge-service.js");
+      if (nasSvc && nasSvc.isNasBridgeEnabled(plugin)) {
+        const nasRes = await nasSvc.resolveNasEpisodeForAnime(plugin, item, episode);
+        if (nasRes && nasRes.found) {
+          return await nasSvc.launchNasEpisodeStream(plugin, item, nasRes.episodeNumber, {
+            resolved: nasRes,
+            timestamp: normTs
+          });
+        }
+      }
+    } catch (_) {}
     if (normTs && typeof navigator !== "undefined" && navigator.clipboard) {
       const copyPayload = episode ? `EP${String(episode).padStart(2, "0")} ${normTs}` : normTs;
       await navigator.clipboard.writeText(copyPayload).catch(() => {});
@@ -438,6 +451,19 @@ async function launchVideoAtEpisodeAndTimestamp(plugin, item, options = {}) {
 
   const matchRes = findLocalEpisodeVideoFile(item, episode, plugin);
   if (!matchRes.found || !matchRes.videoFile) {
+    // 若开启 NAS 桥接且本地无该集文件，优雅尝试 NAS 串流直拉
+    try {
+      const nasSvc = require("./nas-media-bridge-service.js");
+      if (nasSvc && nasSvc.isNasBridgeEnabled(plugin)) {
+        const nasRes = await nasSvc.resolveNasEpisodeForAnime(plugin, item, episode);
+        if (nasRes && nasRes.found) {
+          return await nasSvc.launchNasEpisodeStream(plugin, item, nasRes.episodeNumber, {
+            resolved: nasRes,
+            timestamp: normTs
+          });
+        }
+      }
+    } catch (_) {}
     // 温和降级：复制时间码到剪贴板并给出友善轻提示，绝不报错打扰
     if (normTs && typeof navigator !== "undefined" && navigator.clipboard) {
       const copyPayload = episode ? `EP${String(episode).padStart(2, "0")} ${normTs}` : normTs;
@@ -891,6 +917,12 @@ function openAnimeReviewStudioModal(plugin, item, options = {}) {
         try {
           const content = await this.plugin.app.vault.read(this.item.file);
           this.item.reviews = noteUtils.parseNoteReviewsSection(content);
+          try {
+            const rwSvc = require("./rewatch-history-service.js");
+            if (rwSvc && typeof rwSvc.parseNoteRewatchesSection === "function") {
+              this.item.rewatches = rwSvc.parseNoteRewatchesSection(content);
+            }
+          } catch (_) {}
         } catch (e) {}
       }
       if (!Array.isArray(this.item.reviews)) {
@@ -1080,6 +1112,66 @@ function openAnimeReviewStudioModal(plugin, item, options = {}) {
       }
 
       const headerActions = header.createDiv("curator-rs-header-actions");
+      if (this.item.file && !this.item.isSamplePreviewItem) {
+        try {
+          const rwSvc = require("./rewatch-history-service.js");
+          if (rwSvc && typeof rwSvc.openRewatchHistoryModal === "function") {
+            const rwBadge = rwSvc.getRewatchBadgeText(this.item);
+            const rewatchBtn = headerActions.createEl("button", {
+              cls: "curator-dl-btn"
+            });
+            v07Core.setBtnIconLabel(
+              rewatchBtn,
+              "refresh",
+              rwBadge ? `重刷历程 · ${rwBadge}` : "重刷历程",
+              14
+            );
+            rewatchBtn.title = "记录或回顾多轮重刷（二刷/三刷）与评分心境流变";
+            rewatchBtn.onclick = () => {
+              rwSvc.openRewatchHistoryModal(this.plugin, this.item, {
+                onChanged: () => {
+                  if (typeof this.onChanged === "function") this.onChanged(this.item);
+                  this.render({ focusComposerText: false });
+                }
+              });
+            };
+          }
+        } catch (_) {}
+      }
+
+      // NAS 轻量只读异步探测：仅开启 NAS 桥接且本地无当前集视频文件时，命中后展示「NAS 播放第 X 集」
+      try {
+        const nasSvc = require("./nas-media-bridge-service.js");
+        const curEpNum = Math.max(1, parseInt(this.composerEpStart, 10) || Math.max(1, Number(this.item.watchedEpisodes) || 1));
+        const hasLocalEp = Boolean(
+          localRes &&
+            Array.isArray(localRes.videoFiles) &&
+            localRes.videoFiles.some((vf) => Number(vf.episode) === curEpNum)
+        );
+        if (nasSvc && nasSvc.isNasBridgeEnabled(this.plugin) && !hasLocalEp) {
+          const nasSeq = (this._nasProbeSeq || 0) + 1;
+          this._nasProbeSeq = nasSeq;
+          nasSvc
+            .resolveNasEpisodeForAnime(this.plugin, this.item, curEpNum)
+            .then((nasRes) => {
+              if (!nasRes || !nasRes.found || this._nasProbeSeq !== nasSeq || !headerActions.isConnected) return;
+              const nasBtn = headerActions.createEl("button", {
+                cls: "curator-dl-btn is-accent"
+              });
+              v07Core.setBtnIconLabel(nasBtn, "play", `NAS 播放第 ${nasRes.episodeNumber} 集`, 14);
+              nasBtn.title = `通过 ${nasRes.serverLabel} 串流播放第 ${nasRes.episodeNumber} 集`;
+              nasBtn.onclick = () => {
+                nasSvc.launchNasEpisodeStream(this.plugin, this.item, nasRes.episodeNumber, {
+                  resolved: nasRes,
+                  timestamp: this.composerTimestamp
+                });
+              };
+              headerActions.insertBefore(nasBtn, headerActions.firstChild);
+            })
+            .catch(() => {});
+        }
+      } catch (_) {}
+
       if (this.item.subjectId) {
         try {
           const syncSvc = require("./bangumi-sync-service.js");

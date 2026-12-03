@@ -3480,7 +3480,7 @@ async function pollPluginRssSubscriptions(plugin, options = {}) {
       // 按单部番剧实际生效的下载器独立判定可用性：不因全局默认非直连或未装 qB CLI 而误杀单番覆写为 Motrix / Aria2 / qB WebUI 的追更任务
       const itemDlId = downloaderAdapters.resolveActiveDownloaderId(plugin, noteItem);
       const directId = downloaderAdapters.canDownloaderAutoFollow(itemDlId) ? itemDlId : "qb_cli";
-      if (!options.dispatchFn && directId === "qb_cli" && (!qbStatus.enabled || !qbStatus.installed)) {
+      if (!options.bypassQbCheckForTest && directId === "qb_cli" && (!qbStatus.enabled || !qbStatus.installed)) {
         qbNotReady = true;
         continue;
       }

@@ -135,6 +135,34 @@ function getSubtitleTimelineService() {
   }
   return _cachedSubtitleTimelineService;
 }
+let _cachedCurationPosterStudio = null;
+function getCurationPosterStudio() {
+  if (!_cachedCurationPosterStudio) {
+    _cachedCurationPosterStudio = require("./curation-poster-studio.js");
+  }
+  return _cachedCurationPosterStudio;
+}
+let _cachedCrossHallAtlasDrawer = null;
+function getCrossHallAtlasDrawer() {
+  if (!_cachedCrossHallAtlasDrawer) {
+    _cachedCrossHallAtlasDrawer = require("./cross-hall-atlas-drawer.js");
+  }
+  return _cachedCrossHallAtlasDrawer;
+}
+let _cachedRewatchHistoryService = null;
+function getRewatchHistoryService() {
+  if (!_cachedRewatchHistoryService) {
+    _cachedRewatchHistoryService = require("./rewatch-history-service.js");
+  }
+  return _cachedRewatchHistoryService;
+}
+let _cachedNasMediaBridgeService = null;
+function getNasMediaBridgeService() {
+  if (!_cachedNasMediaBridgeService) {
+    _cachedNasMediaBridgeService = require("./nas-media-bridge-service.js");
+  }
+  return _cachedNasMediaBridgeService;
+}
 let _cachedGamePlaytimeTrackerService = null;
 function getGamePlaytimeTrackerService() {
   if (isMobileEnv()) return null;
@@ -224,6 +252,16 @@ var DEFAULT_SETTINGS = {
     markdownFlashcardFolder: "附件/台词闪卡",
     includeAudioClip: true,
     includeFrameScreenshot: true
+  },
+  nasBridge: {
+    enabled: false,
+    serverType: "jellyfin",
+    serverUrl: "",
+    apiKey: "",
+    userId: "",
+    serverName: "",
+    serverId: "",
+    lastTestedAtMs: 0
   },
   batchLastUserId: "",
   batchCreateDownloadFolder: false,
@@ -1022,6 +1060,30 @@ var BangumiManagerPlugin = class extends Plugin {
     });
 
     this.addCommand({
+      id: "open-curation-poster-studio",
+      name: "打开私人番剧策展海报工坊",
+      callback: async () => {
+        await this.openCurationPosterStudioModal();
+      }
+    });
+
+    this.addCommand({
+      id: "open-cross-hall-atlas-drawer",
+      name: "打开六馆主创与人物巡礼图谱",
+      callback: async () => {
+        await this.openCrossHallAtlasDrawer();
+      }
+    });
+
+    this.addCommand({
+      id: "open-rewatch-history-modal",
+      name: "管理番剧多轮重刷历程",
+      callback: async () => {
+        await this.openRewatchHistoryModal();
+      }
+    });
+
+    this.addCommand({
       id: "backfill-bangumi-subject-tags",
       name: "一键从 Bangumi 补全已有番剧题材标签",
       callback: async () => {
@@ -1641,6 +1703,9 @@ var BangumiManagerPlugin = class extends Plugin {
     if (_cachedBangumiSyncService) {
       _cachedBangumiSyncService.stopBangumiSyncService(this);
     }
+    if (_cachedNasMediaBridgeService && typeof _cachedNasMediaBridgeService.clearNasBridgeCache === "function") {
+      _cachedNasMediaBridgeService.clearNasBridgeCache();
+    }
     if (_cachedGamePlaytimeTrackerService) {
       _cachedGamePlaytimeTrackerService.stopPlaytimeTrackerService(this);
     }
@@ -1679,6 +1744,9 @@ var BangumiManagerPlugin = class extends Plugin {
         "bm11-bangumi-sync-modal-style",
         "bm11-subtitle-timeline-modal-style",
         "bm11-safe-cleanup-modal-style",
+        "bm100-curation-poster-style",
+        "bm100-cross-hall-atlas-style",
+        "bm100-rewatch-modal-style",
         "bm7-portal-host"
       ]) {
         const node = document.getElementById(styleId);
@@ -1686,7 +1754,7 @@ var BangumiManagerPlugin = class extends Plugin {
       }
       if (document.body) {
         document.body
-          .querySelectorAll(":scope > .bm7-drawer, :scope > .bm7-portal-host, :scope > .bangumi-3d-wrapper")
+          .querySelectorAll(":scope > .bm7-drawer, :scope > .bm7-portal-host, :scope > .bangumi-3d-wrapper, :scope > .bm100-atl-layer")
           .forEach((el) => el.remove());
         document.body.classList.remove("bangumi-3d-mobile-active");
       }
@@ -4152,7 +4220,8 @@ if (this.settings.seasonViewMode === "current") {
         rssUrl: cleanValue(parsed.fields.RSS订阅),
         downloadStreamId: cleanValue(parsed.fields.发布源标识),
         netabaUrl: cleanNetabaUrl,
-        reviews: noteUtils.parseNoteReviewsSection(content)
+        reviews: noteUtils.parseNoteReviewsSection(content),
+        rewatches: getRewatchHistoryService().parseNoteRewatchesSection(content)
       });
     }
 
@@ -4229,6 +4298,120 @@ if (this.settings.seasonViewMode === "current") {
         onCleaned: async (res) => {
           if (typeof options?.onCleaned === "function") {
             await options.onCleaned(res);
+          }
+          await this.refreshOpenDashboardViews();
+        }
+      })
+    );
+  }
+
+  async openCurationPosterStudioModal(options = {}) {
+    try {
+      const mainWin = this.app?.workspace?.rootSplit?.containerEl?.ownerDocument?.defaultView || window;
+      if (mainWin && typeof mainWin.focus === "function" && globalThis.activeWindow !== mainWin) {
+        mainWin.focus();
+      }
+    } catch (_) {}
+    const studio = getCurationPosterStudio();
+    const items = Array.isArray(options?.vaultAnimeItems)
+      ? options.vaultAnimeItems
+      : (await this.collectDashboardItems()).filter((x) => x && !x.isSamplePreviewItem);
+    return studio.openCurationPosterStudioModal(this, items, options || {});
+  }
+
+  async openCrossHallAtlasDrawer(seed = null, options = {}) {
+    const atlas = getCrossHallAtlasDrawer();
+    const items = Array.isArray(options?.vaultAnimeItems)
+      ? options.vaultAnimeItems
+      : (await this.collectDashboardItems()).filter((x) => x && !x.isSamplePreviewItem);
+
+    let resolvedSeed = seed;
+    if (!resolvedSeed) {
+      const activeFile = this.app?.workspace?.getActiveFile?.();
+      const matchedActive = activeFile
+        ? items.find((it) => it && it.file && it.file.path === activeFile.path)
+        : null;
+      const pick =
+        matchedActive ||
+        items.find((it) => it.state === "在看" && (it.studio || it.director)) ||
+        items.find((it) => it.personalScore !== null && it.personalScore !== undefined) ||
+        items[0] ||
+        null;
+      if (pick) {
+        resolvedSeed = {
+          type: "anime",
+          name: pick.name,
+          title: pick.name,
+          subjectId: pick.subjectId || "",
+          studio: pick.studio || "",
+          director: pick.director || "",
+          item: pick
+        };
+      } else {
+        const firstChar = Array.isArray(this.settings?.characterCollection)
+          ? this.settings.characterCollection[0]
+          : null;
+        if (firstChar) {
+          resolvedSeed = {
+            type: "character",
+            name: firstChar.name,
+            title: firstChar.name,
+            cv: firstChar.cv || "",
+            item: firstChar
+          };
+        } else {
+          new Notice("请先收录至少一部番剧或角色后再打开六馆巡礼图谱。");
+          return null;
+        }
+      }
+    }
+
+    const baseCallbacks = Object.assign(
+      {
+        onJumpTimestamp: async (animeItem, ep, ts) => {
+          if (reviewStudioService && typeof reviewStudioService.launchVideoAtEpisodeAndTimestamp === "function") {
+            await reviewStudioService.launchVideoAtEpisodeAndTimestamp(this, animeItem, {
+              episode: ep,
+              timestamp: ts
+            });
+          }
+        }
+      },
+      options?.callbacks || options || {}
+    );
+    return atlas.openCrossHallAtlasDrawer(this, resolvedSeed, items, baseCallbacks);
+  }
+
+  async openRewatchHistoryModal(focusItem = null, options = {}) {
+    try {
+      const mainWin = this.app?.workspace?.rootSplit?.containerEl?.ownerDocument?.defaultView || window;
+      if (mainWin && typeof mainWin.focus === "function" && globalThis.activeWindow !== mainWin) {
+        mainWin.focus();
+      }
+    } catch (_) {}
+    const rwSvc = getRewatchHistoryService();
+    let targetItem = focusItem;
+    if (!targetItem) {
+      const items = (await this.collectDashboardItems()).filter((x) => x && !x.isSamplePreviewItem);
+      const activeFile = this.app?.workspace?.getActiveFile?.();
+      targetItem =
+        (activeFile ? items.find((it) => it && it.file && it.file.path === activeFile.path) : null) ||
+        items.find((it) => Array.isArray(it.rewatches) && it.rewatches.length > 0) ||
+        items.find((it) => it.state === "已看") ||
+        items[0] ||
+        null;
+    }
+    if (!targetItem) {
+      new Notice("暂无可记录重刷历程的番剧条目，请先导入动画笔记。");
+      return null;
+    }
+    return rwSvc.openRewatchHistoryModal(
+      this,
+      targetItem,
+      Object.assign({}, options, {
+        onChanged: async (it, nextRewatches, summary) => {
+          if (typeof options?.onChanged === "function") {
+            await options.onChanged(it, nextRewatches, summary);
           }
           await this.refreshOpenDashboardViews();
         }

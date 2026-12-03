@@ -1,6 +1,6 @@
 {
   "name": "bangumi-manager",
-  "version": "0.9.11",
+  "version": "1.0.0",
   "private": true,
   "description": "Bangumi anime note manager for Obsidian.",
   "scripts": {

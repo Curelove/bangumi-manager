@@ -2575,7 +2575,7 @@ function parseNoteReviewsSection(content) {
 
   const sectionStart = headingMatch.index + headingMatch[0].length;
   const afterHeading = source.slice(sectionStart);
-  const nextH1Match = afterHeading.match(/^#\s+[^\r\n]+/m);
+  const nextH1Match = afterHeading.match(/^(?:#\s+[^\r\n]+|#{1,3}\s*重刷记录\s*$)/m);
   const rawSection =
     nextH1Match && nextH1Match.index !== undefined
       ? afterHeading.slice(0, nextH1Match.index)
@@ -2737,7 +2737,7 @@ function updateNoteReviewsSection(content, reviews) {
     const headingLine = headingMatch[1];
     const afterHeadingStart = headingStart + headingMatch[0].length;
     const afterHeading = source.slice(afterHeadingStart);
-    const nextH1Match = afterHeading.match(/^#\s+[^\r\n]+/m);
+    const nextH1Match = afterHeading.match(/^(?:#\s+[^\r\n]+|#{1,3}\s*重刷记录\s*$)/m);
 
     const beforePart = source.slice(0, headingStart).trimEnd();
     const tailPart =
