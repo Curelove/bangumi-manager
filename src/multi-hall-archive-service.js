@@ -4796,6 +4796,27 @@ function _renderVoiceLineArchiveWorkspaceInner(plugin, container, vaultAnimeItem
   };
 
   if (isDesktopNodeAvailable()) {
+    const timelineBtn = actionSide.createEl("button", {
+      cls: "curator-btn"
+    });
+    v07Core.setBtnIconLabel(timelineBtn, "list", "跨番搜台词 / 剧集台词单", 14);
+    timelineBtn.title = "在所有已缓存字幕中跨番搜索印象深刻的台词，或按集浏览整集交互式台词单";
+    timelineBtn.onclick = () => {
+      try {
+        const subSvc = require("./subtitle-timeline-service.js");
+        if (subSvc && typeof subSvc.openEpisodeSubtitleTimelineModal === "function") {
+          subSvc.openEpisodeSubtitleTimelineModal(plugin, null, {
+            initialMode: "global",
+            allowSwitchAnime: true,
+            vaultAnimeItems,
+            onVoiceSaved: () => {
+              renderVoiceCards();
+            }
+          });
+        }
+      } catch (_) {}
+    };
+
     const slicerBtn = actionSide.createEl("button", {
       cls: `curator-btn ${uiState.showSlicerDrawer ? "is-active" : "is-primary"}`
     });
@@ -10151,7 +10172,12 @@ module.exports = {
   collectAllGalleryIllustrations,
   searchOnlineIllustrations,
   probeVideoSubtitleTracks,
+  parseSubtitleContent,
+  readSubtitleFileAutoEncoding,
+  detectSubtitleLogicalExt,
   loadSubtitlesForVideoFile,
+  sliceAudioFromVideoWithFfmpeg,
+  resolveVoiceAudioDiskState,
   drawPlayableAcgVoiceQuote,
   renderIllustrationGalleryWorkspace,
   renderVoiceLineArchiveWorkspace,

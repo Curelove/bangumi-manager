@@ -2143,6 +2143,22 @@ function createLinkerModalClass() {
 
       const headerRight = header.createDiv("bm-lk-header-right");
       if (desktop) {
+        const cleanBtn = headerRight.createEl("button", {
+          cls: "bm-lk-btn is-sm",
+          attr: { type: "button", title: "预览并清理已看剧集或同集多版本冗余旧版（内置护宝锁，仅移入系统回收站）" }
+        });
+        cleanBtn.appendChild(v07Core.icon("trash", 13));
+        cleanBtn.createSpan({ text: "清理已看剧集…" });
+        cleanBtn.onclick = () => {
+          openSafeMediaCleanupPreviewModal(this.plugin, this.allItems, {
+            initialTab: "watched",
+            onCleaned: async () => {
+              await this.notifyVaultChanged();
+              this.renderAll();
+            }
+          });
+        };
+
         const modeSeg = v07Core.segmented(
           [
             { value: "workbench", label: "整理工作台" },
@@ -3863,6 +3879,27 @@ function createLinkerModalClass() {
             this.renderRightAnimePane();
           };
         }
+      } else if (Array.isArray(anom.duplicateEpisodes) && anom.duplicateEpisodes.length > 0 && desktop) {
+        const dupBanner = card.createDiv("bm-lk-warn-box");
+        dupBanner.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;";
+        dupBanner.createSpan({
+          text: `发现 ${anom.duplicateEpisodes.length} 集存在同集多版本（如 v2 修正版或不同画质），可一键保留优选版本并将冗余旧版安全移入回收站。`
+        });
+        const cleanDupBtn = dupBanner.createEl("button", {
+          cls: "bm-lk-btn is-sm is-primary",
+          attr: { type: "button" },
+          text: "整理同集多版本（保留优选 v2 / 高规格）"
+        });
+        cleanDupBtn.onclick = (ev) => {
+          ev.stopPropagation();
+          openSafeMediaCleanupPreviewModal(this.plugin, [item], {
+            initialTab: "duplicates",
+            onCleaned: async () => {
+              await this.notifyVaultChanged();
+              this.renderRightAnimePane();
+            }
+          });
+        };
       } else if (Array.isArray(anom.unnumberedMultipleVideos) && anom.unnumberedMultipleVideos.length > 0) {
         const wBox = card.createDiv("bm-lk-warn-box");
         wBox.createDiv({
@@ -4088,6 +4125,23 @@ function createLinkerModalClass() {
           if (desktop && activeVf) {
             const playBtn = dActs.createEl("button", { cls: "bm-lk-btn is-sm is-primary", text: "播放" });
             playBtn.onclick = () => noteUtils.openLocalPathSafely(activeVf.path);
+            const subBtn = dActs.createEl("button", {
+              cls: "bm-lk-btn is-sm",
+              attr: { type: "button", title: "打开该集交互式台词单（支持搜台词、空降、摘入手札与存音声）" },
+              text: "剧集台词单"
+            });
+            subBtn.onclick = () => {
+              try {
+                const subSvc = require("./subtitle-timeline-service.js");
+                if (subSvc && typeof subSvc.openEpisodeSubtitleTimelineModal === "function") {
+                  subSvc.openEpisodeSubtitleTimelineModal(this.plugin, item, {
+                    initialEpisode: activeEp,
+                    initialVideoPath: activeVf.path,
+                    vaultAnimeItems: this.allItems
+                  });
+                }
+              } catch (_) {}
+            };
             const openFolderBtn = dActs.createEl("button", { cls: "bm-lk-btn is-sm", text: "打开所在文件夹" });
             openFolderBtn.onclick = () => {
               const p = tryRequireNode("path");
@@ -4134,10 +4188,28 @@ function createLinkerModalClass() {
           if (activeVf && Array.isArray(activeVf.duplicates) && activeVf.duplicates.length > 0) {
             const dupBox = detail.createDiv();
             dupBox.style.cssText = "display:flex;flex-direction:column;gap:5px;padding-top:6px;border-top:1px dashed var(--bm7-line);";
-            dupBox.createDiv({
+            const dupHeadRow = dupBox.createDiv();
+            dupHeadRow.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;";
+            dupHeadRow.createDiv({
               attr: { style: "font-weight:650;" },
               text: `这一集找到了 ${activeVf.duplicates.length + 1} 份文件，点击切换默认播放版本：`
             });
+            if (desktop) {
+              const dupOrgBtn = dupHeadRow.createEl("button", {
+                cls: "bm-lk-btn is-sm",
+                attr: { type: "button" },
+                text: "整理冗余旧版…"
+              });
+              dupOrgBtn.onclick = () => {
+                openSafeMediaCleanupPreviewModal(this.plugin, [item], {
+                  initialTab: "duplicates",
+                  onCleaned: async () => {
+                    await this.notifyVaultChanged();
+                    this.renderRightAnimePane();
+                  }
+                });
+              };
+            }
             for (const cand of [activeVf, ...activeVf.duplicates]) {
               const isCur = indexSvc.normPathCompareKey(cand.path) === indexSvc.normPathCompareKey(activeVf.path);
               const dRow = dupBox.createDiv();
@@ -5210,8 +5282,743 @@ function openLocalMediaLinkerModal(plugin, items, options = {}) {
   return modal;
 }
 
+/* ============================== v0.9.11 护宝锁与安全回收站清理预览弹窗 ============================== */
+
+const SAFE_CLEANUP_STYLE_ID = "bm11-safe-cleanup-modal-style";
+const SHIELD_ICON_SVG =
+  '<svg class="bm7-ico" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5 5 6.3v5.4c0 4.5 3 8.1 7 9.3 4-1.2 7-4.8 7-9.3V6.3z"/><path d="m9.2 12.2 2 2 3.8-4"/></svg>';
+
+const SAFE_CLEANUP_MODAL_CSS = String.raw`
+.modal.bm11-clean-modal{
+  width: min(920px, 95vw) !important;
+  max-width: 95vw !important;
+  height: min(84vh, 800px) !important;
+  max-height: 88vh !important;
+  padding: 0 !important;
+  background: var(--bm7-surface) !important;
+  color: var(--bm7-ink) !important;
+  border: 1px solid var(--bm7-line) !important;
+  border-radius: 18px !important;
+  box-shadow: var(--bm7-shadow-lift) !important;
+  overflow: hidden !important;
+  display: flex !important;
+  flex-direction: column !important;
+  --checkbox-color: var(--bm7-accent);
+  --checkbox-color-hover: var(--bm7-accent);
+  --checkbox-border-color: var(--bm7-line);
+  accent-color: var(--bm7-accent);
+}
+.modal.bm11-clean-modal .modal-close-button{
+  top: 14px !important;
+  right: 14px !important;
+  color: var(--bm7-ink-2) !important;
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+}
+.modal.bm11-clean-modal .modal-content{
+  padding: 0 !important;
+  margin: 0 !important;
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+  display: flex !important;
+  flex-direction: column !important;
+  overflow: hidden !important;
+}
+.bm11-clean-shell{
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--bm7-bg, var(--bm7-surface));
+  color: var(--bm7-ink);
+  font-size: 13px;
+}
+.bm11-clean-head{
+  padding: 16px 46px 13px 20px;
+  border-bottom: 1px solid var(--bm7-line);
+  background: var(--bm7-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 0 0 auto;
+}
+.bm11-clean-head-row{
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.bm11-clean-title{
+  margin: 0;
+  font-size: 16.5px;
+  font-weight: 760;
+  color: var(--bm7-ink);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.bm11-clean-seg{
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--bm7-seg-bg);
+  border: 1px solid var(--bm7-line);
+}
+.modal.bm11-clean-modal button.bm11-clean-seg-btn{
+  appearance: none !important;
+  height: auto !important;
+  min-height: 28px !important;
+  padding: 4px 11px !important;
+  border-radius: 7px !important;
+  border: 1px solid transparent !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  color: var(--bm7-ink-2) !important;
+  font-size: 12.5px !important;
+  font-weight: 600 !important;
+  cursor: pointer !important;
+  white-space: nowrap !important;
+}
+.modal.bm11-clean-modal button.bm11-clean-seg-btn.is-active{
+  background: var(--bm7-seg-active-bg) !important;
+  color: var(--bm7-seg-active-ink) !important;
+  box-shadow: var(--bm7-seg-active-shadow) !important;
+}
+.bm11-clean-notice-bar{
+  margin: 12px 20px 0;
+  padding: 10px 13px;
+  border-radius: 11px;
+  border: 1px solid color-mix(in srgb, var(--bm7-gold) 44%, var(--bm7-line));
+  background: color-mix(in srgb, var(--bm7-gold) 10%, var(--bm7-surface));
+  color: var(--bm7-ink);
+  font-size: 12.5px;
+  line-height: 1.5;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+.bm11-clean-notice-ico{
+  color: var(--bm7-gold);
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+.bm11-clean-stats{
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 20px 4px;
+  font-size: 12.5px;
+  color: var(--bm7-ink-2);
+  flex: 0 0 auto;
+}
+.bm11-clean-stats-pills{
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.bm11-clean-pill{
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 640;
+  background: var(--bm7-surface-2);
+  border: 1px solid var(--bm7-line);
+  color: var(--bm7-ink-2);
+  font-variant-numeric: tabular-nums;
+}
+.bm11-clean-pill.is-gold{
+  background: color-mix(in srgb, var(--bm7-gold) 16%, var(--bm7-surface));
+  border-color: color-mix(in srgb, var(--bm7-gold) 48%, var(--bm7-line));
+  color: var(--bm7-gold);
+}
+.bm11-clean-pill.is-ok{
+  background: color-mix(in srgb, var(--bm7-ok) 14%, var(--bm7-surface));
+  border-color: color-mix(in srgb, var(--bm7-ok) 40%, var(--bm7-line));
+  color: var(--bm7-ok);
+}
+.bm11-clean-body{
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 20px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.bm11-clean-row{
+  border-radius: 12px;
+  border: 1px solid var(--bm7-line);
+  background: var(--bm7-surface);
+  padding: 11px 13px;
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+}
+.bm11-clean-row.is-protected{
+  border-color: color-mix(in srgb, var(--bm7-gold) 52%, var(--bm7-line));
+  background: color-mix(in srgb, var(--bm7-gold) 7%, var(--bm7-surface));
+}
+.bm11-clean-row-main{
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.bm11-clean-row-top{
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.bm11-clean-row-name{
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--bm7-ink);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.bm11-clean-ep-tag{
+  font-family: var(--font-monospace, monospace);
+  font-size: 12px;
+  font-weight: 700;
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: var(--bm7-accent-soft);
+  color: var(--bm7-accent);
+}
+.bm11-clean-size{
+  font-family: var(--font-monospace, monospace);
+  font-size: 12.5px;
+  font-weight: 680;
+  color: var(--bm7-ink-2);
+  font-variant-numeric: tabular-nums;
+}
+.bm11-clean-path{
+  font-size: 12px;
+  color: var(--bm7-ink-2);
+  overflow-wrap: anywhere;
+}
+.bm11-clean-shield-row{
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.bm11-shield-badge{
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  background: color-mix(in srgb, var(--bm7-gold) 19%, var(--bm7-surface));
+  border: 1px solid color-mix(in srgb, var(--bm7-gold) 55%, var(--bm7-line));
+  color: var(--bm7-gold);
+}
+.bm11-clean-reason{
+  font-size: 12px;
+  color: var(--bm7-ink-2);
+  line-height: 1.45;
+}
+.bm11-clean-dup-group{
+  border-radius: 12px;
+  border: 1px solid var(--bm7-line);
+  background: var(--bm7-surface);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.bm11-clean-keep-box{
+  padding: 8px 11px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--bm7-ok) 45%, var(--bm7-line));
+  background: color-mix(in srgb, var(--bm7-ok) 10%, var(--bm7-surface));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.bm11-clean-footer{
+  padding: 12px 20px;
+  border-top: 1px solid var(--bm7-line);
+  background: var(--bm7-surface);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  flex: 0 0 auto;
+}
+.modal.bm11-clean-modal button.bm11-cbtn{
+  appearance: none !important;
+  height: auto !important;
+  min-height: 32px !important;
+  padding: 5px 13px !important;
+  border-radius: 9px !important;
+  border: 1px solid var(--bm7-line) !important;
+  background: var(--bm7-surface-2) !important;
+  color: var(--bm7-ink) !important;
+  box-shadow: none !important;
+  font-size: 12.5px !important;
+  font-weight: 650 !important;
+  cursor: pointer !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 6px !important;
+  white-space: nowrap !important;
+}
+.modal.bm11-clean-modal button.bm11-cbtn:hover:not(:disabled){
+  background: var(--bm7-surface-3) !important;
+}
+.modal.bm11-clean-modal button.bm11-cbtn.is-primary{
+  background: var(--bm7-accent) !important;
+  border-color: var(--bm7-accent) !important;
+  color: var(--bm7-accent-ink) !important;
+}
+.modal.bm11-clean-modal button.bm11-cbtn:disabled{
+  opacity: .45 !important;
+  cursor: not-allowed !important;
+}
+.bm11-clean-empty{
+  margin: auto;
+  padding: 36px 22px;
+  text-align: center;
+  color: var(--bm7-ink-2);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+`;
+
+function injectSafeCleanupModalChrome(modalEl, plugin) {
+  const ownerDoc = modalEl?.ownerDocument || (typeof document !== "undefined" ? document : null);
+  if (ownerDoc && ownerDoc.head) {
+    if (!ownerDoc.getElementById("bangumi-score-dashboard-style") && !ownerDoc.getElementById("bm7-base-tokens-modal")) {
+      try {
+        const baseCss = require("./v07-styles-base.js");
+        if (typeof baseCss === "string" && baseCss) {
+          const bSt = ownerDoc.createElement("style");
+          bSt.id = "bm7-base-tokens-modal";
+          bSt.textContent = baseCss;
+          ownerDoc.head.appendChild(bSt);
+        }
+      } catch (_) {}
+    }
+    let st = ownerDoc.getElementById(SAFE_CLEANUP_STYLE_ID);
+    if (!st) {
+      st = ownerDoc.createElement("style");
+      st.id = SAFE_CLEANUP_STYLE_ID;
+      ownerDoc.head.appendChild(st);
+    }
+    if (st.textContent !== SAFE_CLEANUP_MODAL_CSS) {
+      st.textContent = SAFE_CLEANUP_MODAL_CSS;
+    }
+  }
+  const appearance = normalizeAppearance(plugin?.settings?.archiveAppearance);
+  if (modalEl) {
+    modalEl.classList.add("bm7-root", "bm11-clean-modal");
+    modalEl.setAttribute("data-bm7-theme", appearance.theme || "follow");
+    modalEl.setAttribute("data-bm7-motion", appearance.motion ? "on" : "off");
+    modalEl.setAttribute("data-bm7-motion-tier", appearance.motionLevel || "off");
+  }
+}
+
+function openSafeMediaCleanupPreviewModal(plugin, itemsInput, opts = {}) {
+  const ModalClass = globalThis.__BangumiManagerModal || obsidianMod?.Modal;
+  const NoticeClass = globalThis.__BangumiManagerNotice || obsidianMod?.Notice;
+  if (!ModalClass || !plugin) return null;
+
+  class SafeMediaCleanupPreviewModal extends ModalClass {
+    constructor(app) {
+      super(app);
+      this.plugin = plugin;
+      this.items = Array.isArray(itemsInput) ? itemsInput : itemsInput ? [itemsInput] : [];
+      this.opts = opts;
+      this.activeTab = opts.initialTab === "duplicates" ? "duplicates" : "watched";
+      this.watchedPlan = null;
+      this.duplicateGroups = [];
+      this.selectedWatchedIds = new Set();
+      this.selectedDupPaths = new Set();
+      this.executing = false;
+    }
+
+    onOpen() {
+      injectSafeCleanupModalChrome(this.modalEl, this.plugin);
+      this.contentEl.empty();
+      this.shell = this.contentEl.createDiv("bm11-clean-shell");
+      this.computePlans();
+      this.render();
+    }
+
+    onClose() {
+      this.contentEl.empty();
+    }
+
+    computePlans() {
+      this.watchedPlan =
+        this.opts.mockWatchedPlan ||
+        indexSvc.buildWatchedEpisodesCleanupPlan(this.plugin, this.items);
+
+      this.selectedWatchedIds.clear();
+      for (const ent of this.watchedPlan.entries || []) {
+        if (ent.defaultSelected) {
+          this.selectedWatchedIds.add(ent.id);
+        }
+      }
+
+      if (this.opts.mockDuplicatePlan) {
+        this.duplicateGroups = this.opts.mockDuplicatePlan.groups || [];
+      } else {
+        this.duplicateGroups = [];
+        for (const it of this.items) {
+          const dp = indexSvc.buildDuplicateVersionCleanupPlan(this.plugin, it);
+          if (dp && Array.isArray(dp.groups) && dp.groups.length > 0) {
+            this.duplicateGroups.push(...dp.groups);
+          }
+        }
+      }
+      this.selectedDupPaths.clear();
+      for (const grp of this.duplicateGroups) {
+        for (const rf of grp.redundantFiles || []) {
+          this.selectedDupPaths.add(rf.filePath);
+        }
+      }
+    }
+
+    getSelectedBytes() {
+      if (this.activeTab === "watched") {
+        let sum = 0;
+        let cnt = 0;
+        for (const ent of this.watchedPlan?.entries || []) {
+          if (this.selectedWatchedIds.has(ent.id)) {
+            sum += Number(ent.size) || 0;
+            cnt += 1;
+          }
+        }
+        return { bytes: sum, count: cnt };
+      }
+      let sum = 0;
+      let cnt = 0;
+      for (const grp of this.duplicateGroups) {
+        for (const rf of grp.redundantFiles || []) {
+          if (this.selectedDupPaths.has(rf.filePath)) {
+            sum += Number(rf.size) || 0;
+            cnt += 1;
+          }
+        }
+      }
+      return { bytes: sum, count: cnt };
+    }
+
+    async executeCleanup() {
+      if (this.executing) return;
+      const tasks = [];
+      if (this.activeTab === "watched") {
+        for (const ent of this.watchedPlan?.entries || []) {
+          if (!this.selectedWatchedIds.has(ent.id)) continue;
+          tasks.push({
+            item: ent.item,
+            episode: ent.episode,
+            filePath: ent.filePath,
+            size: ent.size
+          });
+        }
+      } else {
+        for (const grp of this.duplicateGroups) {
+          for (const rf of grp.redundantFiles || []) {
+            if (!this.selectedDupPaths.has(rf.filePath)) continue;
+            tasks.push({
+              item: grp.item,
+              episode: grp.episode,
+              filePath: rf.filePath,
+              size: rf.size,
+              replaceWithPath: grp.keepFile?.filePath || ""
+            });
+          }
+        }
+      }
+      if (tasks.length === 0) return;
+
+      this.executing = true;
+      this.render();
+      try {
+        const res = await indexSvc.executeSafeMediaTrashPlan(this.plugin, tasks, {
+          trashItemFn: this.opts.trashItemFn
+        });
+        if (NoticeClass) {
+          const msgParts = [];
+          if (res.trashed.length > 0) {
+            msgParts.push(`已将 ${res.trashed.length} 个视频移入系统回收站（释放 ${formatBytesText(res.reclaimedBytes)}）`);
+          }
+          if (res.voiceMigratedCount > 0) {
+            msgParts.push(`自动迁移 ${res.voiceMigratedCount} 条音声卡片原片引用至保留新版`);
+          }
+          if (res.blocked.length > 0) {
+            msgParts.push(`已安全拦截 ${res.blocked.length} 项：${res.blocked[0].error}`);
+          }
+          new NoticeClass(msgParts.join("；") || "未执行任何文件移出", 5500);
+        }
+        if (typeof this.opts.onCleaned === "function") {
+          await this.opts.onCleaned(res);
+        }
+        if (res.trashed.length > 0 && res.blocked.length === 0) {
+          this.close();
+        } else {
+          this.computePlans();
+          this.render();
+        }
+      } finally {
+        this.executing = false;
+        if (this.shell && this.shell.isConnected) this.render();
+      }
+    }
+
+    render() {
+      if (!this.shell) return;
+      v07Core.clear(this.shell);
+      const sel = this.getSelectedBytes();
+      const dupTotal = this.duplicateGroups.reduce((s, g) => s + (g.redundantFiles?.length || 0), 0);
+
+      // 顶栏
+      const head = this.shell.createDiv("bm11-clean-head");
+      const hRow = head.createDiv("bm11-clean-head-row");
+      const title = hRow.createEl("h2", { cls: "bm11-clean-title" });
+      title.appendChild(v07Core.svgEl(SHIELD_ICON_SVG));
+      title.createSpan({ text: "护宝锁 · 本地视频空间安全整理" });
+
+      const seg = hRow.createDiv("bm11-clean-seg");
+      const wTab = seg.createEl("button", {
+        cls: `bm11-clean-seg-btn ${this.activeTab === "watched" ? "is-active" : ""}`,
+        attr: { type: "button" },
+        text: `清理已看剧集 (${this.watchedPlan?.entries?.length || 0})`
+      });
+      wTab.onclick = () => {
+        this.activeTab = "watched";
+        this.render();
+      };
+      const dTab = seg.createEl("button", {
+        cls: `bm11-clean-seg-btn ${this.activeTab === "duplicates" ? "is-active" : ""}`,
+        attr: { type: "button" },
+        text: `整理同集多版本 v2 (${dupTotal})`
+      });
+      dTab.onclick = () => {
+        this.activeTab = "duplicates";
+        this.render();
+      };
+
+      // 安全承诺提示条
+      const noticeBar = this.shell.createDiv("bm11-clean-notice-bar");
+      const nIco = noticeBar.createSpan({ cls: "bm11-clean-notice-ico" });
+      nIco.appendChild(v07Core.svgEl(SHIELD_ICON_SVG));
+      noticeBar.createSpan({
+        text:
+          this.activeTab === "watched"
+            ? "所有清理仅移入系统回收站（支持随时还原，绝不永久静默删除）。带有时间码手札锚点、音声源片引用或未看完断点的剧集已由「护宝锁」默认取消勾选保护。"
+            : "每集自动优选 v2 修正版与更高规格文件保留；移出冗余旧版至回收站前，会自动把「音声典藏」中引用旧版的源片路径无缝迁移至新版。"
+      });
+
+      // 汇总统计条
+      const statsBar = this.shell.createDiv("bm11-clean-stats");
+      const pills = statsBar.createDiv("bm11-clean-stats-pills");
+      if (this.activeTab === "watched") {
+        pills.createSpan({
+          cls: "bm11-clean-pill",
+          text: `已看剧集共 ${this.watchedPlan?.entries?.length || 0} 个`
+        });
+        const pLock = pills.createSpan({ cls: "bm11-clean-pill is-gold" });
+        pLock.appendChild(v07Core.svgEl(SHIELD_ICON_SVG));
+        pLock.createSpan({ text: `护宝锁保护 ${this.watchedPlan?.protectedCount || 0} 集` });
+        pills.createSpan({
+          cls: "bm11-clean-pill is-ok",
+          text: `已选 ${sel.count} 集 · 预计释放 ${formatBytesText(sel.bytes)}`
+        });
+
+        const quickActs = statsBar.createDiv({ attr: { style: "display:flex;gap:6px;" } });
+        const selSafeBtn = quickActs.createEl("button", {
+          cls: "bm11-cbtn",
+          attr: { type: "button" },
+          text: "仅勾选非保护项"
+        });
+        selSafeBtn.onclick = () => {
+          this.selectedWatchedIds.clear();
+          for (const e of this.watchedPlan?.entries || []) {
+            if (!e.safety.protected) this.selectedWatchedIds.add(e.id);
+          }
+          this.render();
+        };
+        const clearSelBtn = quickActs.createEl("button", {
+          cls: "bm11-cbtn",
+          attr: { type: "button" },
+          text: "取消全选"
+        });
+        clearSelBtn.onclick = () => {
+          this.selectedWatchedIds.clear();
+          this.render();
+        };
+      } else {
+        pills.createSpan({
+          cls: "bm11-clean-pill",
+          text: `同集多版本共 ${this.duplicateGroups.length} 集`
+        });
+        pills.createSpan({
+          cls: "bm11-clean-pill is-ok",
+          text: `待移出旧版 ${sel.count} 个 · 预计释放 ${formatBytesText(sel.bytes)}`
+        });
+      }
+
+      // 主体清单
+      const body = this.shell.createDiv("bm11-clean-body");
+      if (this.activeTab === "watched") {
+        const list = this.watchedPlan?.entries || [];
+        if (list.length === 0) {
+          const empty = body.createDiv("bm11-clean-empty");
+          empty.appendChild(v07Core.icon("check", 24));
+          empty.createDiv({ attr: { style: "font-weight:700;color:var(--bm7-ink);" }, text: "当前没有已看完的本地剧集需要清理" });
+          empty.createDiv({ text: "当已看集数对应的本地正片仍在硬盘上时，会在此按护宝锁规则分类列出。" });
+        } else {
+          for (const ent of list) {
+            const isChecked = this.selectedWatchedIds.has(ent.id);
+            const isProt = Boolean(ent.safety?.protected);
+            const row = body.createDiv(`bm11-clean-row ${isProt ? "is-protected" : ""}`);
+            const chk = row.createEl("input", { type: "checkbox" });
+            chk.checked = isChecked;
+            chk.style.marginTop = "3px";
+            chk.onchange = () => {
+              if (chk.checked) this.selectedWatchedIds.add(ent.id);
+              else this.selectedWatchedIds.delete(ent.id);
+              this.render();
+            };
+
+            const main = row.createDiv("bm11-clean-row-main");
+            const top = main.createDiv("bm11-clean-row-top");
+            const nameWrap = top.createDiv("bm11-clean-row-name");
+            nameWrap.createSpan({ text: `《${ent.animeName}》` });
+            nameWrap.createSpan({ cls: "bm11-clean-ep-tag", text: `EP${String(ent.episode).padStart(2, "0")}` });
+            if (ent.version > 1) {
+              nameWrap.createSpan({ cls: "bm11-clean-pill", text: `v${ent.version}` });
+            }
+            top.createSpan({ cls: "bm11-clean-size", text: formatBytesText(ent.size) });
+
+            main.createDiv({ cls: "bm11-clean-path", text: ent.fileName, title: ent.filePath });
+
+            if (isProt) {
+              const sRow = main.createDiv("bm11-clean-shield-row");
+              for (const bText of ent.safety.lockBadges || []) {
+                const badge = sRow.createSpan({ cls: "bm11-shield-badge" });
+                badge.appendChild(v07Core.svgEl(SHIELD_ICON_SVG));
+                badge.createSpan({ text: bText });
+              }
+              if (isChecked) {
+                sRow.createSpan({
+                  cls: "bm11-clean-pill",
+                  attr: { style: "color:var(--bm7-live);border-color:var(--bm7-live);" },
+                  text: "已手动解锁（将移入回收站）"
+                });
+              }
+              if (ent.safety.reasons?.length > 0) {
+                main.createDiv({ cls: "bm11-clean-reason", text: ent.safety.reasons.join("；") });
+              }
+            }
+          }
+        }
+      } else {
+        if (this.duplicateGroups.length === 0) {
+          const empty = body.createDiv("bm11-clean-empty");
+          empty.appendChild(v07Core.icon("check", 24));
+          empty.createDiv({ attr: { style: "font-weight:700;color:var(--bm7-ink);" }, text: "当前没有同集多版本冗余文件" });
+          empty.createDiv({ text: "当同一集同时存在 v1 与 v2 修正版或不同分辨率版本时，将在此对比展示优选保留方案。" });
+        } else {
+          for (const grp of this.duplicateGroups) {
+            const box = body.createDiv("bm11-clean-dup-group");
+            const gTitle = box.createDiv({ attr: { style: "display:flex;align-items:center;gap:8px;font-weight:720;" } });
+            gTitle.createSpan({ text: `《${grp.item?.name || "动画"}》` });
+            gTitle.createSpan({ cls: "bm11-clean-ep-tag", text: `EP${String(grp.episode).padStart(2, "0")}` });
+
+            const keepBox = box.createDiv("bm11-clean-keep-box");
+            const kLeft = keepBox.createDiv({ attr: { style: "min-width:0;display:flex;align-items:center;gap:8px;flex-wrap:wrap;" } });
+            kLeft.createSpan({ cls: "bm11-clean-pill is-ok", text: `保留优选主文件${grp.keepFile.version > 1 ? ` · v${grp.keepFile.version}` : ""}` });
+            kLeft.createSpan({ attr: { style: "font-weight:650;overflow-wrap:anywhere;" }, text: grp.keepFile.fileName });
+            keepBox.createSpan({ cls: "bm11-clean-size", text: formatBytesText(grp.keepFile.size) });
+
+            for (const rf of grp.redundantFiles || []) {
+              const rRow = box.createDiv("bm11-clean-row");
+              const chk = rRow.createEl("input", { type: "checkbox" });
+              chk.checked = this.selectedDupPaths.has(rf.filePath);
+              chk.style.marginTop = "3px";
+              chk.onchange = () => {
+                if (chk.checked) this.selectedDupPaths.add(rf.filePath);
+                else this.selectedDupPaths.delete(rf.filePath);
+                this.render();
+              };
+              const rMain = rRow.createDiv("bm11-clean-row-main");
+              const rTop = rMain.createDiv("bm11-clean-row-top");
+              rTop.createSpan({ attr: { style: "font-weight:650;overflow-wrap:anywhere;" }, text: `待移入回收站旧版：${rf.fileName}` });
+              rTop.createSpan({ cls: "bm11-clean-size", text: formatBytesText(rf.size) });
+              if (rf.voiceRefCount > 0) {
+                rMain.createDiv({
+                  cls: "bm11-clean-reason",
+                  attr: { style: "color:var(--bm7-accent);" },
+                  text: `移出前将自动把「音声典藏」中 ${rf.voiceRefCount} 条语音卡片的源片路径无缝迁移至上方保留的新版文件。`
+                });
+              }
+            }
+          }
+        }
+      }
+
+      // 底栏
+      const footer = this.shell.createDiv("bm11-clean-footer");
+      footer.createSpan({
+        attr: { style: "font-size:12px;color:var(--bm7-ink-2);" },
+        text: "若目标位于不支持回收站的网络盘，插件会自动拦截并提示，绝不静默永久删除。"
+      });
+      const fActs = footer.createDiv({ attr: { style: "display:flex;gap:8px;align-items:center;" } });
+      const cancelBtn = fActs.createEl("button", { cls: "bm11-cbtn", attr: { type: "button" }, text: "取消" });
+      cancelBtn.onclick = () => this.close();
+
+      const goBtn = fActs.createEl("button", {
+        cls: "bm11-cbtn is-primary",
+        attr: { type: "button" }
+      });
+      goBtn.appendChild(v07Core.icon("trash", 14));
+      goBtn.createSpan({
+        text: this.executing
+          ? "正在安全移入回收站…"
+          : `移入系统回收站（释放 ${formatBytesText(sel.bytes)}）`
+      });
+      goBtn.disabled = this.executing || sel.count === 0;
+      goBtn.onclick = () => this.executeCleanup();
+    }
+  }
+
+  const modal = new SafeMediaCleanupPreviewModal(plugin.app);
+  modal.open();
+  return modal;
+}
+
 module.exports = {
   LOCAL_MEDIA_LINKER_CSS,
   computeInitialWatchedEpisodesForBatchArchive,
-  openLocalMediaLinkerModal
+  openLocalMediaLinkerModal,
+  openSafeMediaCleanupPreviewModal
 };

@@ -121,6 +121,20 @@ function getMediaCompanionCore() {
   }
   return _cachedMediaCompanionCore;
 }
+let _cachedBangumiSyncService = null;
+function getBangumiSyncService() {
+  if (!_cachedBangumiSyncService) {
+    _cachedBangumiSyncService = require("./bangumi-sync-service.js");
+  }
+  return _cachedBangumiSyncService;
+}
+let _cachedSubtitleTimelineService = null;
+function getSubtitleTimelineService() {
+  if (!_cachedSubtitleTimelineService) {
+    _cachedSubtitleTimelineService = require("./subtitle-timeline-service.js");
+  }
+  return _cachedSubtitleTimelineService;
+}
 let _cachedGamePlaytimeTrackerService = null;
 function getGamePlaytimeTrackerService() {
   if (isMobileEnv()) return null;
@@ -193,6 +207,24 @@ var DEFAULT_SETTINGS = {
   managerRibbonIcon: BANGUMI_TV_MANAGER_ICON_ID,
   dashboardRibbonIcon: BANGUMI_ARCHIVE_HALL_ICON_ID,
   bangumiUserId: "",
+  bangumiSync: {
+    accessToken: "",
+    verifiedUser: null,
+    autoPushOnEdit: false,
+    shortCommentPushMode: "manual",
+    protectLocalDecimalScore: true,
+    pendingQueue: [],
+    lastSyncAtMs: 0
+  },
+  subtitleLearning: {
+    enabled: false,
+    ankiConnectUrl: "http://127.0.0.1:8765",
+    ankiDeckName: "Bangumi::动漫台词",
+    ankiModelName: "Basic",
+    markdownFlashcardFolder: "附件/台词闪卡",
+    includeAudioClip: true,
+    includeFrameScreenshot: true
+  },
   batchLastUserId: "",
   batchCreateDownloadFolder: false,
   showBangumiUserScore: true,
@@ -1606,6 +1638,9 @@ var BangumiManagerPlugin = class extends Plugin {
     if (_cachedMediaCompanionCore) {
       _cachedMediaCompanionCore.stopAnimeCompanionService(this);
     }
+    if (_cachedBangumiSyncService) {
+      _cachedBangumiSyncService.stopBangumiSyncService(this);
+    }
     if (_cachedGamePlaytimeTrackerService) {
       _cachedGamePlaytimeTrackerService.stopPlaytimeTrackerService(this);
     }
@@ -1641,6 +1676,9 @@ var BangumiManagerPlugin = class extends Plugin {
         "atelier-cel-style",
         "bangumi-roxy-3d-style",
         "bangumi-settings-spotlight-styles",
+        "bm11-bangumi-sync-modal-style",
+        "bm11-subtitle-timeline-modal-style",
+        "bm11-safe-cleanup-modal-style",
         "bm7-portal-host"
       ]) {
         const node = document.getElementById(styleId);
@@ -4165,6 +4203,37 @@ if (this.settings.seasonViewMode === "current") {
         await this.refreshOpenDashboardViews();
       }
     });
+  }
+
+  async openBangumiSyncReconcileModal(options = {}) {
+    const syncSvc = getBangumiSyncService();
+    return syncSvc.openBangumiSyncReconcileModal(this, options);
+  }
+
+  async openEpisodeSubtitleTimelineModal(focusItem = null, options = {}) {
+    const subSvc = getSubtitleTimelineService();
+    const items = Array.isArray(options?.vaultAnimeItems)
+      ? options.vaultAnimeItems
+      : (await this.collectDashboardItems()).filter((x) => x && !x.isSamplePreviewItem);
+    return subSvc.openEpisodeSubtitleTimelineModal(this, focusItem, Object.assign({}, options, { vaultAnimeItems: items }));
+  }
+
+  async openSafeMediaCleanupPreviewModal(focusItem = null, options = {}) {
+    const items = focusItem
+      ? [focusItem]
+      : (await this.collectDashboardItems()).filter((x) => x && !x.isSamplePreviewItem);
+    return localMediaLinkerModal.openSafeMediaCleanupPreviewModal(
+      this,
+      items,
+      Object.assign({}, options, {
+        onCleaned: async (res) => {
+          if (typeof options?.onCleaned === "function") {
+            await options.onCleaned(res);
+          }
+          await this.refreshOpenDashboardViews();
+        }
+      })
+    );
   }
 
   createDashboardCard(container, label, value) {
@@ -7162,6 +7231,7 @@ if (this.settings.seasonViewMode === "current") {
         await this.modifyNoteSafely(file, newContent, 3000);
       }
 
+      const prevWatchedEpisodesBeforeEdit = Number(item.watchedEpisodes) || 0;
       if (updates.watchedEpisodes !== undefined) {
         item.watchedEpisodes = updates.watchedEpisodes;
         try {
@@ -7228,6 +7298,26 @@ if (this.settings.seasonViewMode === "current") {
         if (parsedAfter) {
           item.tags = cleanValue(parsedAfter.fields.tags);
         }
+      }
+
+      // v0.9.11 可选 Bangumi PAT 防抖自动推送队列（默认关闭，仅用户显式开启 autoPushOnEdit 且非云端拉回时入队）
+      if (
+        !updates._skipAutoPush &&
+        (updates.watchedEpisodes !== undefined || updates.state !== undefined || updates.score !== undefined)
+      ) {
+        try {
+          const syncSvc = getBangumiSyncService();
+          if (syncSvc && typeof syncSvc.enqueueBangumiAutoPush === "function") {
+            const pushPatch = {};
+            if (updates.state !== undefined) pushPatch.state = updates.state;
+            if (updates.watchedEpisodes !== undefined) {
+              pushPatch.watchedEpisodes = updates.watchedEpisodes;
+              pushPatch.previousWatchedEpisodes = prevWatchedEpisodesBeforeEdit;
+            }
+            if (updates.score !== undefined) pushPatch.score = item.personalScore;
+            syncSvc.enqueueBangumiAutoPush(this, item, pushPatch);
+          }
+        } catch (_) {}
       }
 
       if (typeof document !== "undefined" && typeof document.querySelectorAll === "function") {

@@ -6060,6 +6060,25 @@ async function renderCuratorDesk(plugin, container, options = {}, helpers = {}) 
     }
   }
 
+  // Bangumi 校书对账入口（仅在已配置个人令牌时展示在顶栏，无令牌时零打扰）
+  let hasBgmPatForTopbar = false;
+  try {
+    const syncSvc = require("./bangumi-sync-service.js");
+    hasBgmPatForTopbar = Boolean(syncSvc && syncSvc.hasConfiguredBangumiToken(plugin));
+  } catch (_) {}
+  if (!isMobileTopbar && hasBgmPatForTopbar && typeof plugin?.openBangumiSyncReconcileModal === "function") {
+    const syncBtn = actionsCol.createEl("button", {
+      cls: "curator-top-btn"
+    });
+    v07Core.setBtnIconLabel(syncBtn, "bookOpen", "校书对账");
+    syncBtn.title = "打开「双栏校书对账台」，核对本地馆藏与 Bangumi 云端的进度、状态和评分差异";
+    syncBtn.dataset.topAction = "bangumi-sync-reconcile";
+    syncBtn.onclick = async (e) => {
+      e.preventDefault();
+      await plugin.openBangumiSyncReconcileModal();
+    };
+  }
+
   // 本地视频关联入口按钮（仅桌面端显示）
   if (!isMobileTopbar && isDesktopNodeAvailable() && typeof plugin?.openLocalMediaLinkerModal === "function") {
     const linkerBtn = actionsCol.createEl("button", {
@@ -6136,6 +6155,9 @@ async function renderCuratorDesk(plugin, container, options = {}, helpers = {}) 
           } else {
             addItem("打开 Markdown 版快照", "book", () => plugin.openScoreDashboard());
           }
+          if (typeof plugin?.openBangumiSyncReconcileModal === "function") {
+            addItem("打开双栏校书对账台", "bookOpen", () => plugin.openBangumiSyncReconcileModal());
+          }
           addItem("恢复默认布局", "refresh", handleResetLayout);
         },
         { width: 220, alignRight: true, title: "档案馆更多操作" }
@@ -6188,8 +6210,8 @@ async function renderCuratorDesk(plugin, container, options = {}, helpers = {}) 
     };
   }
 
-  // v0.9.10 温和的「新版亮点纸签」：仅在已有真实动画馆藏且未读过 0.9.10 时在顶栏下方轻柔展示一次
-  const WHATS_NEW_VERSION = "0.9.10";
+  // v0.9.11 温和的「新版亮点纸签」：仅在已有真实动画馆藏且未读过 0.9.11 时在顶栏下方轻柔展示一次
+  const WHATS_NEW_VERSION = "0.9.11";
   const realAnimeList = items.filter((it) => it && !it.isSamplePreviewItem);
   if (
     !isZeroAnimeOnboarding &&
@@ -6215,7 +6237,7 @@ async function renderCuratorDesk(plugin, container, options = {}, helpers = {}) 
     v07Core.setBtnIconLabel(badge, "sparkles", `v${WHATS_NEW_VERSION}`, 12);
     wnTitleWrap.createEl("h3", {
       cls: "bm9-whatsnew-title",
-      text: "伴随之章 · 看番续播、侧边手札与每周节目单上线"
+      text: "校书与拾音之章 · 双向对账、台词单与护宝锁"
     });
     const closeBtn = wnHead.createEl("button", {
       cls: "bm9-whatsnew-close",
@@ -6228,16 +6250,16 @@ async function renderCuratorDesk(plugin, container, options = {}, helpers = {}) 
     const wnList = wnCard.createEl("ul", { cls: "bm9-whatsnew-list" });
     const highlights = [
       {
-        title: "续播断点与防快进进度",
-        desc: "直连 PotPlayer / MPV 记住秒级断点，首屏一键续看；看完经防快进复核后浮现微光确认条。"
+        title: "Bangumi 可选个人令牌与双栏校书对账",
+        desc: "不配令牌照旧零门槛使用；填入可选 PAT 后支持防抖回写与双栏逐条校对，内置「小数分防抹平锁」并 100% 保护本地正文与手札。"
       },
       {
-        title: "看番侧边手札胶囊",
-        desc: "看番展开自动暂停、支持 3 行实时台词一键摘录与净画帧截图，收起或提交后自动续播。"
+        title: "整集交互式剧集台词单与跨番搜台词",
+        desc: "在手札台、追番菜单与音声典藏随时翻看整集台词，支持空降播放、摘入手札与一键存音声，并可在设置按需开启闪卡 / Anki 制卡。"
       },
       {
-        title: "每周追番节目单与 .ics",
-        desc: "首屏新增「节目单」场景，本地新集/已播待下一目了然，支持导出标准日历文件到手机与系统日历。"
+        title: "v2 洗版升级与护宝锁空间清理",
+        desc: "未看剧集自动拉取 v2 修正版并迁移音声原片引用；清理已看剧集一律进系统回收站，含手札锚点与音声引用的原片由护宝锁默认免删。"
       }
     ];
     for (const hl of highlights) {
@@ -6249,36 +6271,30 @@ async function renderCuratorDesk(plugin, container, options = {}, helpers = {}) 
     }
 
     const wnActs = wnCard.createDiv("bm9-whatsnew-actions");
-    const trySchedBtn = wnActs.createEl("button", {
+    const trySyncBtn = wnActs.createEl("button", {
       cls: "bm7-btn is-primary",
       attr: { type: "button" }
     });
-    v07Core.setBtnIconLabel(trySchedBtn, "calendar", "查看本周节目单", 13);
-    trySchedBtn.dataset.whatsNewAction = "try-schedule";
-    trySchedBtn.onclick = () => {
-      if (container._deskRuntime && typeof container._deskRuntime.switchWorkspaceMode === "function") {
-        container._deskRuntime.switchWorkspaceMode("desk", { scrollToWorkspace: false });
-      }
-      const mountEl = container.querySelector(".bm7-stage-mount");
-      if (mountEl && mountEl._bm7StageController && typeof mountEl._bm7StageController.switchScene === "function") {
-        mountEl._bm7StageController.switchScene("schedule");
+    v07Core.setBtnIconLabel(trySyncBtn, "bookOpen", "打开校书对账台", 13);
+    trySyncBtn.dataset.whatsNewAction = "try-reconcile";
+    trySyncBtn.onclick = () => {
+      if (typeof plugin.openBangumiSyncReconcileModal === "function") {
+        plugin.openBangumiSyncReconcileModal();
       }
     };
 
     if (!isMobileTopbar && isDesktopNodeAvailable()) {
-      const tryCapBtn = wnActs.createEl("button", {
+      const trySubBtn = wnActs.createEl("button", {
         cls: "bm7-btn",
         attr: { type: "button" }
       });
-      v07Core.setBtnIconLabel(tryCapBtn, "layout", "预览看番侧边胶囊", 13);
-      tryCapBtn.dataset.whatsNewAction = "try-anime-capsule";
-      tryCapBtn.onclick = async () => {
-        try {
-          const capSvc = require("./game-floating-capsule-service.js");
-          if (capSvc && typeof capSvc.openAnimeCapsulePreview === "function") {
-            await capSvc.openAnimeCapsulePreview(plugin);
-          }
-        } catch (_) {}
+      v07Core.setBtnIconLabel(trySubBtn, "list", "浏览剧集台词单", 13);
+      trySubBtn.dataset.whatsNewAction = "try-subtitles";
+      trySubBtn.onclick = () => {
+        if (typeof plugin.openEpisodeSubtitleTimelineModal === "function") {
+          const focusItem = realAnimeList.find((x) => x.state === "在看") || realAnimeList[0] || null;
+          plugin.openEpisodeSubtitleTimelineModal(focusItem, { allowSwitchAnime: true });
+        }
       };
     }
 

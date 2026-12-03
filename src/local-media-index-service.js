@@ -1993,6 +1993,461 @@ async function applyPathPrefixRemap(plugin, fromPrefix, toPrefix, animeItems) {
   return { ok: true, updatedCount };
 }
 
+/* ============================== v0.9.11 护宝锁与安全回收站清理引擎 ============================== */
+
+function doesReviewCoverEpisode(review, epNum) {
+  if (!review || !Number.isFinite(epNum) || epNum <= 0) return false;
+  const start = parseInt(review.epStart, 10);
+  const end = parseInt(review.epEnd, 10);
+  if (Number.isFinite(start) && start > 0) {
+    if (Number.isFinite(end) && end >= start) {
+      return epNum >= start && epNum <= end;
+    }
+    return epNum === start;
+  }
+  const scope = String(review.scopeCode || review.scopeDisplay || "").trim();
+  const rangeMatch = scope.match(/(?:EP|第)\s*0*(\d+)\s*[-~–—至]\s*(?:EP|第)?\s*0*(\d+)/i);
+  if (rangeMatch) {
+    const a = parseInt(rangeMatch[1], 10);
+    const b = parseInt(rangeMatch[2], 10);
+    if (Number.isFinite(a) && Number.isFinite(b)) {
+      return epNum >= Math.min(a, b) && epNum <= Math.max(a, b);
+    }
+  }
+  const singleMatch = scope.match(/(?:EP|第)\s*0*(\d+)/i);
+  if (singleMatch) {
+    return parseInt(singleMatch[1], 10) === epNum;
+  }
+  return false;
+}
+
+function findResumeBreakpointRaw(plugin, item, epNum) {
+  if (!plugin?.settings?.animeCompanion?.resumePositions || !item) return null;
+  const map = plugin.settings.animeCompanion.resumePositions;
+  const ep = parseInt(epNum, 10);
+  if (!Number.isFinite(ep) || ep <= 0) return null;
+
+  const keys = [];
+  const primary = getAnimeBindingKey(item);
+  if (primary) keys.push(primary);
+  const alias = getAnimeNoteAliasKey(item);
+  if (alias) keys.push(alias);
+  const titleKey = normalizeUnicodeNfc(String(item.name || "")).trim().toLowerCase();
+  if (titleKey) keys.push(`title:${titleKey}`);
+
+  for (const k of keys) {
+    const rec = map[`${k}::ep::${ep}`];
+    if (!rec || typeof rec !== "object") continue;
+    const pos = Math.floor(Number(rec.positionSec) || 0);
+    const dur = Math.floor(Number(rec.durationSec) || 0);
+    if (pos < 15) continue;
+    if (dur > 0 && pos / dur >= 0.95) continue;
+    return {
+      positionSec: pos,
+      durationSec: dur,
+      formattedTime: noteUtils.formatSecondsToTimestamp(pos, false)
+    };
+  }
+  return null;
+}
+
+/**
+ * 「护宝锁」三道资产关联防线核查纯函数：
+ * 1. 手札时间码/截图锚点锁（防误删导致点击手札时间码无法空降回放）；
+ * 2. 音声典藏源片引用锁（voiceCollection.sourceVideoPath 指向该视频）；
+ * 3. 未看完 / 续播断点保护锁（ep > watchedEpisodes 或存在未看完断点）。
+ */
+function evaluateEpisodeCleanupSafety(plugin, item, episodeNum, filePath) {
+  const ep = parseInt(episodeNum, 10);
+  const reasons = [];
+  const lockBadges = [];
+  const reviewAnchors = [];
+
+  // 防线 1：手札时间码 / 截图锚点锁
+  const reviews = Array.isArray(item?.reviews) ? item.reviews : [];
+  for (const r of reviews) {
+    if (!doesReviewCoverEpisode(r, ep)) continue;
+    const ts = String(r.timestamp || "").trim();
+    const hasImg = (Array.isArray(r.images) && r.images.length > 0) || Boolean(r.coverImage);
+    if (ts || hasImg) {
+      reviewAnchors.push({
+        timestamp: ts,
+        hasImage: hasImg,
+        preview: String(r.text || r.title || "").trim().slice(0, 36)
+      });
+    }
+  }
+  if (reviewAnchors.length > 0) {
+    const tsList = reviewAnchors.map((a) => a.timestamp).filter(Boolean).slice(0, 3);
+    const tsHint = tsList.length > 0 ? `（${tsList.join("、")}）` : "";
+    lockBadges.push("护宝锁 · 含时间码手札锚点（保护空降回放）");
+    reasons.push(`第 ${String(ep || 0).padStart(2, "0")} 集记有 ${reviewAnchors.length} 条手札锚点${tsHint}，删除原片将无法空降回放`);
+  }
+
+  // 防线 2：音声典藏源片引用锁
+  let voiceHitCount = 0;
+  const targetPathKey = normPathCompareKey(filePath || "");
+  const voices = Array.isArray(plugin?.settings?.voiceCollection) ? plugin.settings.voiceCollection : [];
+  if (targetPathKey && voices.length > 0) {
+    for (const v of voices) {
+      if (!v || !v.sourceVideoPath) continue;
+      if (normPathCompareKey(v.sourceVideoPath) === targetPathKey) {
+        voiceHitCount += 1;
+      }
+    }
+  }
+  if (voiceHitCount > 0) {
+    lockBadges.push("护宝锁 · 含音声典藏源片引用");
+    reasons.push(`音声典藏中有 ${voiceHitCount} 条语音切片引用了此原片文件`);
+  }
+
+  // 防线 3：未看完 / 续播断点保护锁
+  const watched = Math.max(0, Number(item?.watchedEpisodes) || 0);
+  const isUnwatched = Number.isFinite(ep) && ep > watched;
+  if (isUnwatched) {
+    lockBadges.push("护宝锁 · 尚未观看");
+    reasons.push(`第 ${String(ep).padStart(2, "0")} 集尚未观看（当前已看至第 ${watched} 集）`);
+  }
+
+  const resumeInfo = findResumeBreakpointRaw(plugin, item, ep);
+  const hasResumeBreakpoint = Boolean(resumeInfo);
+  if (hasResumeBreakpoint) {
+    lockBadges.push(`护宝锁 · 保留续播断点 ${resumeInfo.formattedTime}`);
+    reasons.push(`第 ${String(ep).padStart(2, "0")} 集尚有未看完的续播断点（${resumeInfo.formattedTime}）`);
+  }
+
+  return {
+    protected: reasons.length > 0,
+    reasons,
+    lockBadges,
+    reviewAnchors,
+    voiceHitCount,
+    isUnwatched,
+    hasResumeBreakpoint,
+    resumeTime: resumeInfo ? resumeInfo.formattedTime : ""
+  };
+}
+
+/**
+ * v2 替换或同集优选整理前，自动迁移音声典藏中的 sourceVideoPath 引用指向保留的新版文件
+ */
+async function migrateVoiceCollectionSourceVideoPath(plugin, oldFilePath, newFilePath, opts = {}) {
+  const oldKey = normPathCompareKey(oldFilePath || "");
+  const nextNorm = normFsPath(newFilePath || "");
+  if (!plugin?.settings || !oldKey || !nextNorm || oldKey === normPathCompareKey(nextNorm)) {
+    return { migratedCount: 0, updatedIds: [] };
+  }
+  const voices = Array.isArray(plugin.settings.voiceCollection) ? plugin.settings.voiceCollection : [];
+  const updatedIds = [];
+  for (const v of voices) {
+    if (!v || !v.sourceVideoPath) continue;
+    if (normPathCompareKey(v.sourceVideoPath) === oldKey) {
+      v.sourceVideoPath = nextNorm;
+      updatedIds.push(v.id || v.audioPath || "");
+    }
+  }
+  if (updatedIds.length > 0 && !opts.deferSave && typeof plugin.saveSettings === "function") {
+    await plugin.saveSettings().catch(() => {});
+  }
+  return { migratedCount: updatedIds.length, updatedIds };
+}
+
+/**
+ * 安全移入系统回收站（严禁在回收站不可用时静默回退 fs.unlinkSync 物理抹除原片！）
+ */
+async function moveLocalMediaFileToSystemTrash(plugin, filePath, opts = {}) {
+  const cleanPath = normFsPath(filePath || "");
+  if (!cleanPath) {
+    return { ok: false, path: "", unsupportedRecycleBin: false, error: "文件路径为空" };
+  }
+
+  if (typeof opts.trashItemFn === "function") {
+    try {
+      await opts.trashItemFn(cleanPath);
+      return { ok: true, path: cleanPath, method: "injected_trash" };
+    } catch (err) {
+      return {
+        ok: false,
+        path: cleanPath,
+        unsupportedRecycleBin: true,
+        error: err?.message || "目标路径不支持系统回收站，已中止移出以防永久误删"
+      };
+    }
+  }
+
+  if (!isDesktopNodeAvailable()) {
+    return {
+      ok: false,
+      path: cleanPath,
+      unsupportedRecycleBin: true,
+      error: "移动端不支持清理桌面端本地视频文件"
+    };
+  }
+
+  const fsMod = tryRequireNode("fs");
+  if (!fsMod || !fsMod.existsSync(cleanPath)) {
+    return { ok: false, path: cleanPath, notFound: true, error: "文件已不存在" };
+  }
+
+  // 网络共享路径（UNC \\server\share）在 Windows 上普遍不支持系统回收站，主动拦截
+  if (cleanPath.startsWith("\\\\")) {
+    return {
+      ok: false,
+      path: cleanPath,
+      unsupportedRecycleBin: true,
+      error: "网络共享目录（UNC 路径）不支持移入系统回收站，为保护原片安全已拦截此操作（绝不静默永久删除）"
+    };
+  }
+
+  // 1. 首选 Electron 原生 shell.trashItem（真正移入系统回收站 / macOS 废纸篓）
+  try {
+    const electron = tryRequireNode("electron");
+    const shell = electron?.shell || tryRequireNode("@electron/remote")?.shell;
+    if (shell && typeof shell.trashItem === "function") {
+      await shell.trashItem(cleanPath);
+      return { ok: true, path: cleanPath, method: "electron_trashItem" };
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      path: cleanPath,
+      unsupportedRecycleBin: true,
+      error: `无法移入系统回收站（可能是移动磁盘或网络盘未启用回收站）：${err?.message || "操作被拒绝"}。为防误删已拦截，不会执行永久删除。`
+    };
+  }
+
+  // 2. 若文件位于 Obsidian 仓库内部，尝试走 Vault 系统回收站
+  try {
+    const basePath =
+      plugin?.app?.vault?.adapter && typeof plugin.app.vault.adapter.getBasePath === "function"
+        ? normFsPath(plugin.app.vault.adapter.getBasePath())
+        : "";
+    if (basePath && normPathCompareKey(cleanPath).startsWith(normPathCompareKey(basePath) + "/")) {
+      const pathMod = tryRequireNode("path");
+      const rel = pathMod ? pathMod.relative(basePath, cleanPath).replace(/\\/g, "/") : "";
+      const af = rel ? plugin.app.vault.getAbstractFileByPath(rel) : null;
+      if (af && typeof plugin.app.vault.trash === "function") {
+        await plugin.app.vault.trash(af, true);
+        return { ok: true, path: cleanPath, method: "vault_trash" };
+      }
+    }
+  } catch (_) {}
+
+  // 绝不静默回退 fs.unlinkSync！
+  return {
+    ok: false,
+    path: cleanPath,
+    unsupportedRecycleBin: true,
+    error: "当前运行环境缺少系统回收站接口，已安全拦截清理操作（绝不静默永久删除原片）"
+  };
+}
+
+/**
+ * 构建「清理已看剧集腾出空间」预览清单（内置护宝锁默认免删保护）
+ */
+function buildWatchedEpisodesCleanupPlan(plugin, itemsInput, opts = {}) {
+  const list = Array.isArray(itemsInput) ? itemsInput : itemsInput ? [itemsInput] : [];
+  const entries = [];
+  let totalBytes = 0;
+  let defaultReclaimBytes = 0;
+  let protectedCount = 0;
+  let normalCount = 0;
+
+  for (const item of list) {
+    if (!item || item.isSamplePreviewItem) continue;
+    const watched = Math.max(0, Number(item.watchedEpisodes) || 0);
+    if (watched <= 0) continue;
+
+    const resolved =
+      typeof opts.resolveOverride === "function"
+        ? opts.resolveOverride(item)
+        : isDesktopNodeAvailable()
+        ? resolveAnimeLocalMedia(plugin, item)
+        : null;
+    const vfs = Array.isArray(resolved?.videoFiles) ? resolved.videoFiles : [];
+    for (const vf of vfs) {
+      if (!vf || !vf.path) continue;
+      const ep = parseInt(vf.episode, 10);
+      if (!Number.isFinite(ep) || ep <= 0 || ep > watched) continue;
+
+      const safety = evaluateEpisodeCleanupSafety(plugin, item, ep, vf.path);
+      const size = Math.max(0, Number(vf.size) || 0);
+      totalBytes += size;
+      if (safety.protected) {
+        protectedCount += 1;
+      } else {
+        normalCount += 1;
+        defaultReclaimBytes += size;
+      }
+      entries.push({
+        id: `${getAnimeBindingKey(item)}::ep::${ep}::${normPathCompareKey(vf.path)}`,
+        item,
+        animeKey: getAnimeBindingKey(item),
+        animeName: item.name || "未命名动画",
+        episode: ep,
+        fileName: vf.name || vf.path.split(/[\\/]/).pop() || "",
+        filePath: vf.path,
+        size,
+        version: vf.version || 1,
+        safety,
+        defaultSelected: !safety.protected
+      });
+    }
+  }
+
+  // 护宝锁保护条目置顶可见（方便用户一眼看到受保护项），其次按番名与集数排
+  entries.sort((a, b) => {
+    const pa = a.safety.protected ? 0 : 1;
+    const pb = b.safety.protected ? 0 : 1;
+    if (pa !== pb) return pa - pb;
+    const nc = String(a.animeName).localeCompare(String(b.animeName), "zh-Hans-CN");
+    if (nc !== 0) return nc;
+    return a.episode - b.episode;
+  });
+
+  return {
+    entries,
+    totalBytes,
+    defaultReclaimBytes,
+    protectedCount,
+    normalCount
+  };
+}
+
+/**
+ * 构建「整理同集多版本（保留优选 v2 / 高规格）」预览清单
+ */
+function buildDuplicateVersionCleanupPlan(plugin, item, resolvedOverride = null) {
+  const resolved =
+    resolvedOverride ||
+    (item && isDesktopNodeAvailable() ? resolveAnimeLocalMedia(plugin, item) : null);
+  const dupGroupsRaw = Array.isArray(resolved?.anomalies?.duplicateEpisodes)
+    ? resolved.anomalies.duplicateEpisodes
+    : [];
+
+  const voices = Array.isArray(plugin?.settings?.voiceCollection) ? plugin.settings.voiceCollection : [];
+  const groups = [];
+  let totalRedundantCount = 0;
+  let totalReclaimBytes = 0;
+  let totalVoiceMigrations = 0;
+
+  for (const dg of dupGroupsRaw) {
+    if (!dg || !dg.primaryFile || !Array.isArray(dg.duplicateFiles) || dg.duplicateFiles.length === 0) continue;
+    const keep = dg.primaryFile;
+    const redundant = dg.duplicateFiles.map((df) => {
+      const dfKey = normPathCompareKey(df.path);
+      const voiceRefs = voices.filter((v) => v && normPathCompareKey(v.sourceVideoPath) === dfKey).length;
+      const sz = Math.max(0, Number(df.size) || 0);
+      totalRedundantCount += 1;
+      totalReclaimBytes += sz;
+      totalVoiceMigrations += voiceRefs;
+      return {
+        fileName: df.name || df.path.split(/[\\/]/).pop() || "",
+        filePath: df.path,
+        size: sz,
+        version: df.version || 1,
+        resolutionScore: df.resolutionScore || 0,
+        voiceRefCount: voiceRefs
+      };
+    });
+    groups.push({
+      episode: dg.episode,
+      item,
+      keepFile: {
+        fileName: keep.name || keep.path.split(/[\\/]/).pop() || "",
+        filePath: keep.path,
+        size: Math.max(0, Number(keep.size) || 0),
+        version: keep.version || 1,
+        resolutionScore: keep.resolutionScore || 0
+      },
+      redundantFiles: redundant
+    });
+  }
+
+  return {
+    groups,
+    totalRedundantCount,
+    totalReclaimBytes,
+    totalVoiceMigrations
+  };
+}
+
+/**
+ * 执行预览确认后的安全回收站清理（含自动迁移音声源片引用 + 清理失效显式绑定，绝不静默 unlinkSync）
+ */
+async function executeSafeMediaTrashPlan(plugin, tasks = [], opts = {}) {
+  const trashed = [];
+  const blocked = [];
+  let reclaimedBytes = 0;
+  let voiceMigratedCount = 0;
+
+  for (const task of Array.isArray(tasks) ? tasks : []) {
+    if (!task || !task.filePath) continue;
+
+    // 若为 v2 洗版替换，移入回收站前先无缝迁移 voiceCollection.sourceVideoPath 指向保留的新版文件
+    if (task.replaceWithPath) {
+      const mig = await migrateVoiceCollectionSourceVideoPath(
+        plugin,
+        task.filePath,
+        task.replaceWithPath,
+        { deferSave: true }
+      );
+      voiceMigratedCount += mig.migratedCount;
+    }
+
+    const res = await moveLocalMediaFileToSystemTrash(plugin, task.filePath, opts);
+    if (res.ok) {
+      trashed.push({ filePath: task.filePath, episode: task.episode, method: res.method });
+      reclaimedBytes += Math.max(0, Number(task.size) || 0);
+
+      // 同步清理绑定记录中指向已移出文件的散落文件或单集显式映射
+      if (plugin?.settings?.localMediaBindings && task.item) {
+        const key = getAnimeBindingKey(task.item);
+        const rec = key ? plugin.settings.localMediaBindings[key] : null;
+        if (rec) {
+          const rmKey = normPathCompareKey(task.filePath);
+          if (Array.isArray(rec.looseFiles)) {
+            rec.looseFiles = rec.looseFiles.filter((lf) => normPathCompareKey(lf.path) !== rmKey);
+          }
+          if (rec.episodeMap && typeof rec.episodeMap === "object") {
+            for (const [epK, epV] of Object.entries(rec.episodeMap)) {
+              if (epV && normPathCompareKey(epV.path) === rmKey) {
+                if (task.replaceWithPath) {
+                  rec.episodeMap[epK] = Object.assign({}, epV, {
+                    path: normFsPath(task.replaceWithPath),
+                    name: task.replaceWithPath.split(/[\\/]/).pop() || epV.name
+                  });
+                } else {
+                  delete rec.episodeMap[epK];
+                }
+              }
+            }
+          }
+        }
+      }
+    } else {
+      blocked.push({
+        filePath: task.filePath,
+        episode: task.episode,
+        error: res.error || "移入回收站失败",
+        unsupportedRecycleBin: Boolean(res.unsupportedRecycleBin)
+      });
+    }
+  }
+
+  invalidateLocalMediaCache(plugin);
+  if (typeof plugin?.saveSettings === "function" && (trashed.length > 0 || voiceMigratedCount > 0)) {
+    await plugin.saveSettings().catch(() => {});
+  }
+
+  return {
+    trashed,
+    blocked,
+    reclaimedBytes,
+    voiceMigratedCount
+  };
+}
+
 /* ============================== 播放缺失兜底通知 ============================== */
 
 function notifyMissingEpisodeWithRecovery(plugin, item, episodeNum, missingInfo = null, allItems = null) {
@@ -2084,5 +2539,11 @@ module.exports = {
   scanLocalDirectoriesForSuggestions,
   detectDriveRelinkCandidates,
   applyPathPrefixRemap,
+  evaluateEpisodeCleanupSafety,
+  migrateVoiceCollectionSourceVideoPath,
+  moveLocalMediaFileToSystemTrash,
+  buildWatchedEpisodesCleanupPlan,
+  buildDuplicateVersionCleanupPlan,
+  executeSafeMediaTrashPlan,
   notifyMissingEpisodeWithRecovery
 };

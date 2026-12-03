@@ -1065,6 +1065,26 @@ function renderAnimeStage(host, ctx) {
           );
         }
 
+        if (desktop && actions.openSubtitleTimeline) {
+          box.appendChild(
+            menuItem("list", "浏览剧集台词单", () => {
+              close();
+              actions.openSubtitleTimeline(item, info.next || info.watched || 1);
+            })
+          );
+        }
+
+        if (desktop && info.watched > 0 && local && local.fileCount > 0 && actions.openWatchedCleanup) {
+          box.appendChild(
+            menuItem("trash", "清理已看剧集…", () => {
+              close();
+              actions.openWatchedCleanup(item, () => {
+                if (onUpdated) onUpdated();
+              });
+            })
+          );
+        }
+
         if (info.watched > 0 && actions.stepBack) {
           box.appendChild(
             menuItem("undo", `撤回一集进度（回到第 ${info.watched - 1} 集）`, async () => {

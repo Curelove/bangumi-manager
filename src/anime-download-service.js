@@ -3367,14 +3367,47 @@ function isAutoFollowActiveWatchState(state) {
 }
 
 /**
+ * 判定 RSS 追更单集是否应推送下载（v0.9.11 新增未看剧集 v2/v3 修正版智能升级）：
+ * - 已看剧集（ep <= watchedEp）：默认绝不重复拉取 v2 防刷屏；
+ * - 未看剧集（ep > watchedEp）且本地仅有较低版本（如 v1）而订阅流发布了 v2/v3 修正版：允许自动拉取洗版升级并标注原因。
+ */
+function shouldDispatchRssEpisodeWithV2Upgrade({ epNum, itemVersion = 1, watchedEp = 0, localEpMaxVersionMap = null }) {
+  if (!Number.isFinite(epNum) || epNum <= 0) {
+    return { shouldDispatch: true, isVersionUpgrade: false, upgradeFromVersion: 0, reason: "non_numbered" };
+  }
+  const watched = Math.max(0, Number(watchedEp) || 0);
+  if (epNum <= watched) {
+    return { shouldDispatch: false, isVersionUpgrade: false, upgradeFromVersion: 0, reason: "already_watched" };
+  }
+  const vNew = Math.max(1, Number(itemVersion) || 1);
+  const vLocal =
+    localEpMaxVersionMap instanceof Map && localEpMaxVersionMap.has(epNum)
+      ? Math.max(1, Number(localEpMaxVersionMap.get(epNum)) || 1)
+      : 0;
+  if (vLocal > 0) {
+    if (vNew > vLocal) {
+      return {
+        shouldDispatch: true,
+        isVersionUpgrade: true,
+        upgradeFromVersion: vLocal,
+        upgradeTag: `v${vNew} 修正版升级`,
+        reason: "unwatched_version_upgrade"
+      };
+    }
+    return { shouldDispatch: false, isVersionUpgrade: false, upgradeFromVersion: vLocal, reason: "already_local" };
+  }
+  return { shouldDispatch: true, isVersionUpgrade: false, upgradeFromVersion: 0, reason: "new_episode" };
+}
+
+/**
  * 插件侧磁力 RSS 追更轮询器：拉取已启用订阅的 RSS XML，校验连续片名、过滤已看/本地已有/已投递剧集后推送给 qBittorrent。
  * 默认覆盖「在看」与「想看」（支持养肥预下载），仅自动跳过「已看 / 搁置 / 抛弃 / 已弃」作品。
  * 严格尊重用户的暂停/移除操作，绝不从笔记残留的 YAML 属性中静默复活已删除的订阅规则。
  */
 async function pollPluginRssSubscriptions(plugin, options = {}) {
-  if (!isDesktopNodeAvailable() || !plugin?.settings) return { checked: 0, dispatched: 0, skippedStopped: 0 };
+  if (!isDesktopNodeAvailable() || !plugin?.settings) return { checked: 0, dispatched: 0, skippedStopped: 0, versionUpgradedCount: 0 };
   if (plugin._isPollingPluginRss && !options.allowConcurrentSingle) {
-    return { checked: 0, dispatched: 0, skippedStopped: 0 };
+    return { checked: 0, dispatched: 0, skippedStopped: 0, versionUpgradedCount: 0 };
   }
   const setLock = !options.allowConcurrentSingle;
   if (setLock) plugin._isPollingPluginRss = true;
@@ -3415,6 +3448,7 @@ async function pollPluginRssSubscriptions(plugin, options = {}) {
     let checked = 0;
     let dispatched = 0;
     let skippedStopped = 0;
+    let versionUpgradedCount = 0;
     let qbNotReady = false;
     let dirty = false;
 
@@ -3446,7 +3480,7 @@ async function pollPluginRssSubscriptions(plugin, options = {}) {
       // 按单部番剧实际生效的下载器独立判定可用性：不因全局默认非直连或未装 qB CLI 而误杀单番覆写为 Motrix / Aria2 / qB WebUI 的追更任务
       const itemDlId = downloaderAdapters.resolveActiveDownloaderId(plugin, noteItem);
       const directId = downloaderAdapters.canDownloaderAutoFollow(itemDlId) ? itemDlId : "qb_cli";
-      if (directId === "qb_cli" && (!qbStatus.enabled || !qbStatus.installed)) {
+      if (!options.dispatchFn && directId === "qb_cli" && (!qbStatus.enabled || !qbStatus.installed)) {
         qbNotReady = true;
         continue;
       }
@@ -3473,11 +3507,28 @@ async function pollPluginRssSubscriptions(plugin, options = {}) {
       const dedup = deduplicateEpisodeItems(primaryOnly);
       const watchedEp = Number(noteItem.watchedEpisodes) || 0;
       const saveDir = (noteItem.downloadPath && noteItem.downloadPath !== "无" ? noteItem.downloadPath : sub.savePath) || "";
-      const localInspect = saveDir ? noteUtils.inspectLocalFolder(saveDir, watchedEp) : null;
-      const localEps = Array.isArray(localInspect?.videoFiles)
-        ? localInspect.videoFiles.map((v) => Number(v.episode)).filter((n) => Number.isFinite(n))
-        : [];
-      const localEpSet = new Set(localEps);
+      const localInspect =
+        typeof options.localInspectOverride === "function"
+          ? options.localInspectOverride(noteItem, saveDir)
+          : saveDir
+          ? noteUtils.inspectLocalFolder(saveDir, watchedEp)
+          : null;
+      const localEpMaxVersionMap = new Map();
+      const localVideoList = Array.isArray(localInspect?.videoFiles) ? localInspect.videoFiles : [];
+      for (const vf of localVideoList) {
+        const epN = Number(vf?.episode);
+        if (!Number.isFinite(epN) || epN <= 0) continue;
+        const ver = Math.max(1, Number(vf?.version) || 1);
+        const curMax = localEpMaxVersionMap.get(epN) || 0;
+        if (ver > curMax) localEpMaxVersionMap.set(epN, ver);
+        if (Array.isArray(vf.duplicates)) {
+          for (const d of vf.duplicates) {
+            const dv = Math.max(1, Number(d?.version) || 1);
+            if (dv > (localEpMaxVersionMap.get(epN) || 0)) localEpMaxVersionMap.set(epN, dv);
+          }
+        }
+      }
+      const localEps = Array.from(localEpMaxVersionMap.keys());
       const maxLocalEp = localEps.length > 0 ? Math.max(...localEps) : 0;
       const epWatermark = Math.max(watchedEp, maxLocalEp);
       const matchedSet = new Set(Array.isArray(sub.matchedHashes) ? sub.matchedHashes : []);
@@ -3493,14 +3544,25 @@ async function pollPluginRssSubscriptions(plugin, options = {}) {
         if (mustContainRaw && !matchesQbWildcardFilter(itemTitle, mustContainRaw)) continue;
         if (mustNotRaw && matchesQbWildcardFilter(itemTitle, mustNotRaw)) continue;
         const epNum = Number(epItem.episode);
-        if (Number.isFinite(epNum) && (epNum <= watchedEp || localEpSet.has(epNum))) {
+        const decision = shouldDispatchRssEpisodeWithV2Upgrade({
+          epNum,
+          itemVersion: epItem.version || 1,
+          watchedEp,
+          localEpMaxVersionMap
+        });
+        if (!decision.shouldDispatch) {
           matchedSet.add(epItem.infoHash);
           dirty = true;
           continue;
         }
-        // 严格大于当前「已看集数与本地最高集数」的新集不受旧 baselineTimeMs 误拦截，避免先播后订阅漏抓当周新集
+        if (decision.isVersionUpgrade) {
+          epItem._isVersionUpgrade = true;
+          epItem._upgradeFromVersion = decision.upgradeFromVersion;
+          epItem._upgradeTag = decision.upgradeTag || "v2 修正版升级";
+        }
+        // 严格大于当前「已看集数与本地最高集数」的新集以及未看剧集 v2 修正版升级不受旧 baselineTimeMs 误拦截
         const isStrictlyNewerEp = Number.isFinite(epNum) && epNum > epWatermark;
-        if (!isStrictlyNewerEp && baseline > 0 && epItem.pubTimeMs > 0 && epItem.pubTimeMs <= baseline) {
+        if (!isStrictlyNewerEp && !decision.isVersionUpgrade && baseline > 0 && epItem.pubTimeMs > 0 && epItem.pubTimeMs <= baseline) {
           matchedSet.add(epItem.infoHash);
           dirty = true;
           continue;
@@ -3512,8 +3574,30 @@ async function pollPluginRssSubscriptions(plugin, options = {}) {
         const dlRes = await dispatchFn(plugin, noteItem, newTargets, { adapterId: directId });
         if (dlRes && dlRes.ok) {
           dispatched += newTargets.length;
+          const upgradedList = newTargets.filter((t) => t._isVersionUpgrade);
+          versionUpgradedCount += upgradedList.length;
           for (const t of newTargets) matchedSet.add(t.infoHash);
-          sub.lastMatchTitle = newTargets[0].title || "";
+          sub.lastMatchTitle = upgradedList.length > 0
+            ? `[${upgradedList[0]._upgradeTag || "v2 修正版升级"}] ${upgradedList[0].title || ""}`
+            : newTargets[0].title || "";
+          if (upgradedList.length > 0) {
+            try {
+              const actSvc = require("./anime-activity-and-random-service.js");
+              if (actSvc && typeof actSvc.recordAnimeActivity === "function") {
+                for (const ut of upgradedList) {
+                  actSvc.recordAnimeActivity(plugin, {
+                    type: "download",
+                    animeName: noteItem.name || sub.animeName || key,
+                    filePath: noteItem.file?.path || "",
+                    cover: noteItem.cover || "",
+                    episode: Number(ut.episode) || 0,
+                    status: noteItem.state || "",
+                    detail: `第 ${ut.episode} 集触发 ${ut._upgradeTag || "v2 修正版升级"}（v${ut._upgradeFromVersion || 1} → v${ut.version || 2}）`
+                  }).catch(() => {});
+                }
+              }
+            } catch (_) {}
+          }
           dirty = true;
         }
       }
@@ -3524,7 +3608,13 @@ async function pollPluginRssSubscriptions(plugin, options = {}) {
     if (dirty && typeof plugin.saveSettings === "function") {
       await plugin.saveSettings().catch(() => {});
     }
-    return { checked, dispatched, skippedStopped, ...(qbNotReady ? { qbNotReady: true } : {}) };
+    return {
+      checked,
+      dispatched,
+      skippedStopped,
+      versionUpgradedCount,
+      ...(qbNotReady ? { qbNotReady: true } : {})
+    };
   } finally {
     if (setLock) plugin._isPollingPluginRss = false;
   }
@@ -9695,6 +9785,7 @@ module.exports = {
   dispatchDownloadForAnime,
   dispatchDownloadToQbittorrent,
   sanitizeDeadQbittorrentComicatRules,
+  shouldDispatchRssEpisodeWithV2Upgrade,
   pollPluginRssSubscriptions,
   pollSinglePluginRssSubscription,
   getAnimeAutoFollowState,

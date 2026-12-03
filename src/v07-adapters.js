@@ -652,6 +652,32 @@ function createAnimeStageContext(plugin, items, deskRuntime = {}) {
             expanded: true
           }
         );
+      },
+      openSubtitleTimeline: (it, ep) => {
+        try {
+          const subSvc = require("./subtitle-timeline-service.js");
+          if (subSvc && typeof subSvc.openEpisodeSubtitleTimelineModal === "function") {
+            subSvc.openEpisodeSubtitleTimelineModal(plugin, it, {
+              initialEpisode: Math.max(1, parseInt(ep, 10) || (Number(it?.watchedEpisodes) || 0) + 1),
+              vaultAnimeItems: items
+            });
+          }
+        } catch (_) {}
+      },
+      openWatchedCleanup: (it, onDone) => {
+        try {
+          const linkerMod = require("./local-media-linker-modal.js");
+          if (linkerMod && typeof linkerMod.openSafeMediaCleanupPreviewModal === "function") {
+            linkerMod.openSafeMediaCleanupPreviewModal(plugin, it ? [it] : items, {
+              initialTab: "watched",
+              onCleaned: () => {
+                invalidateLocalFolderCache(plugin);
+                if (typeof onDone === "function") onDone();
+                if (typeof deskRuntime.refreshStage === "function") deskRuntime.refreshStage();
+              }
+            });
+          }
+        } catch (_) {}
       }
     },
     schedule: {

@@ -1159,6 +1159,9 @@ module.exports = function createSettingsTabClass({
     ["3d展厅", "原画展厅", "3d原画展厅"],
     ["netaba", "评分图"],
     ["bangumi", "bgm"],
+    ["令牌", "pat", "token", "双向同步", "校书", "对账"],
+    ["台词单", "字幕", "闪卡", "anki", "ankiconnect"],
+    ["护宝锁", "回收站", "清理已看", "洗版", "v2"],
     ["anilist", "al"],
     ["myanimelist", "mal"],
     ["filmarks", "fm"],
@@ -1229,7 +1232,15 @@ module.exports = function createSettingsTabClass({
     "后台": ["离线后台守卫", "游戏时长", "统一后台进程感知"],
     "离线": ["离线后台守卫", "游戏时长"],
     "自启": ["开机自动启动", "离线后台守卫"],
-    "时长": ["游戏时长", "离线后台守卫"]
+    "时长": ["游戏时长", "离线后台守卫"],
+    "令牌": ["Bangumi 个人令牌", "校书对账台", "双向同步"],
+    pat: ["Bangumi 个人令牌", "校书对账台", "双向同步"],
+    token: ["Bangumi 个人令牌", "校书对账台", "双向同步"],
+    "校书": ["校书对账台", "Bangumi 个人令牌", "小数分防抹平锁"],
+    "对账": ["校书对账台", "Bangumi 个人令牌"],
+    "台词": ["剧集台词单", "台词闪卡", "AnkiConnect"],
+    "闪卡": ["台词闪卡", "AnkiConnect", "剧集台词单"],
+    anki: ["AnkiConnect", "台词闪卡", "剧集台词单"]
   };
 
   // 按用户常见需求跨章汇总（不改动原始页面章节结构）
@@ -1243,7 +1254,7 @@ module.exports = function createSettingsTabClass({
         if (/季度视图策略/.test(n)) return false;
         return (
           rec.sectionTitle === "本地播放与状态检查" ||
-          /本地动画根目录|新下载默认保存目录|本地视频关联|FFmpeg|本地视频播放器|自定义视频播放器|立即检查全部本地状态|观片手札图片目录|观片伴随|看番侧边胶囊|自动暂停|断点|看完判定|统一后台进程感知/.test(n)
+          /本地动画根目录|新下载默认保存目录|本地视频关联|FFmpeg|本地视频播放器|自定义视频播放器|立即检查全部本地状态|观片手札图片目录|观片伴随|看番侧边胶囊|自动暂停|断点|看完判定|统一后台进程感知|剧集台词单|台词闪卡|AnkiConnect/.test(n)
         );
       }
     },
@@ -3256,6 +3267,7 @@ module.exports = function createSettingsTabClass({
       });
       this.addReviewAndPlayerSettings(container, false);
       this.addAnimeCompanionSettings(container, false);
+      this.addSubtitleLearningSettings(container, false);
       this.addCheckSettings(container);
       this.addSeasonSettings(container);
     }
@@ -3269,6 +3281,7 @@ module.exports = function createSettingsTabClass({
       text: "评分、排名与 Netaba"
     });
     this.addBangumiUserSetting(container);
+    this.addBangumiSyncSettings(container, false);
     this.addBangumiSettings(container, { skipHeading: true });
     this.addNetabaSettings(container, false, { skipHeading: true });
 
@@ -6356,6 +6369,259 @@ await this.saveAndSynchronizeNoteScores();
         });
       }
     }
+  }
+
+  addBangumiSyncSettings(container, compact = false, opts = {}) {
+    let syncSvc = null;
+    try {
+      syncSvc = require("./bangumi-sync-service.js");
+    } catch (_) {}
+    if (!syncSvc) return;
+
+    const cfg = syncSvc.ensureBangumiSyncSettings(this.plugin);
+    if (!opts.skipHeading) {
+      container.createEl("h4", {
+        cls: "bgm-settings-subhead",
+        text: "Bangumi 账号与双向同步"
+      });
+    }
+
+    const verifiedLabel =
+      cfg.verifiedUser && cfg.accessToken
+        ? `已连接身份：${cfg.verifiedUser.nickname || cfg.verifiedUser.username} (@${cfg.verifiedUser.username})`
+        : "未填写个人令牌时，原有纯用户 ID 导入与评分同步保持原样运行，不会产生任何打扰。";
+
+    const tokenSetting = new Setting(container)
+      .setName("Bangumi 个人令牌（PAT · 可选）")
+      .setDesc(verifiedLabel);
+
+    let tokenInputEl = null;
+    tokenSetting.addText((text) => {
+      tokenInputEl = text.inputEl;
+      text.inputEl.type = "password";
+      text.inputEl.autocomplete = "off";
+      text.setPlaceholder("可选：粘贴 Bangumi Access Token");
+      text.setValue(cfg.accessToken || "");
+      text.onChange(async (value) => {
+        const clean = String(value || "").trim();
+        cfg.accessToken = clean;
+        if (!clean) cfg.verifiedUser = null;
+        await this.plugin.saveSettings();
+      });
+    });
+
+    tokenSetting.addButton((btn) => {
+      let visible = false;
+      btn.setButtonText("显示").onClick(() => {
+        visible = !visible;
+        if (tokenInputEl) tokenInputEl.type = visible ? "text" : "password";
+        btn.setButtonText(visible ? "隐藏" : "显示");
+      });
+    });
+
+    tokenSetting.addButton((btn) => {
+      btn
+        .setButtonText("验证令牌")
+        .setCta()
+        .onClick(async () => {
+          const rawVal = tokenInputEl ? tokenInputEl.value.trim() : cfg.accessToken;
+          if (!rawVal) {
+            new Notice("请先粘贴 Bangumi 个人令牌（Access Token）");
+            return;
+          }
+          btn.setDisabled(true);
+          btn.setButtonText("验证中…");
+          try {
+            const res = await syncSvc.verifyBangumiAccessToken(this.plugin, rawVal);
+            if (res.ok && res.user) {
+              new Notice(`已验证 Bangumi 账号：${res.user.nickname || res.user.username} (@${res.user.username})`, 4000);
+              this.display();
+            } else {
+              new Notice(res.error || "个人令牌验证失败", 4500);
+            }
+          } finally {
+            btn.setDisabled(false);
+            btn.setButtonText("验证令牌");
+          }
+        });
+    });
+
+    // 外链引导与对账台直达按钮
+    const guideSetting = new Setting(container)
+      .setName("双栏校书对账台与令牌获取")
+      .setDesc(
+        "逐条核对本地馆藏与 Bangumi 云端的进度、状态和评分差异，拉回本地时 100% 保护 Markdown 正文与观片手札。"
+      );
+
+    guideSetting.addButton((btn) => {
+      btn.setButtonText("前往 Bangumi 生成个人令牌 ↗").onClick(() => {
+        try {
+          window.open(syncSvc.BGM_TOKEN_GENERATE_URL, "_blank", "noopener,noreferrer");
+        } catch (_) {}
+      });
+    });
+
+    guideSetting.addButton((btn) => {
+      btn
+        .setButtonText("打开校书对账台")
+        .setCta()
+        .onClick(async () => {
+          if (typeof this.plugin.openBangumiSyncReconcileModal === "function") {
+            await this.plugin.openBangumiSyncReconcileModal();
+          } else {
+            syncSvc.openBangumiSyncReconcileModal(this.plugin);
+          }
+        });
+    });
+
+    if (compact) return;
+
+    new Setting(container)
+      .setName("馆内修改进度、状态或评分后自动推送上云")
+      .setDesc(
+        "默认关闭以防误推。开启后修改进度或评分会进入 2.5 秒防抖后台队列；断网或触发限流时自动暂存待重试，不阻塞本地界面。"
+      )
+      .addToggle((toggle) => {
+        toggle.setValue(cfg.autoPushOnEdit === true).onChange(async (value) => {
+          cfg.autoPushOnEdit = Boolean(value);
+          await this.plugin.saveSettings();
+        });
+      });
+
+    new Setting(container)
+      .setName("小数分防抹平锁（保护 0.1 精度评分）")
+      .setDesc(
+        "本地支持如 9.5、8.7 等小数评分，Bangumi 云端仅支持 1～10 整数。开启后若云端整数分与本地四舍五入/取整吻合，一律判定已对齐，绝不抹平本地小数精度。"
+      )
+      .addToggle((toggle) => {
+        toggle.setValue(cfg.protectLocalDecimalScore !== false).onChange(async (value) => {
+          cfg.protectLocalDecimalScore = Boolean(value);
+          await this.plugin.saveSettings();
+        });
+      });
+
+    new Setting(container)
+      .setName("短评同步策略")
+      .setDesc("控制私人观片吐槽是否随同步推至 Bangumi 云端公开短评。")
+      .addDropdown((dd) => {
+        dd.addOptions({
+          manual: "仅手动推送（默认 · 保护私人吐槽）",
+          latest_short: "看完时自动附带最新短评（≤380字）"
+        });
+        dd.setValue(cfg.shortCommentPushMode || "manual");
+        dd.onChange(async (value) => {
+          cfg.shortCommentPushMode = value === "latest_short" ? "latest_short" : "manual";
+          await this.plugin.saveSettings();
+        });
+      });
+
+    if (Array.isArray(cfg.pendingQueue) && cfg.pendingQueue.length > 0) {
+      new Setting(container)
+        .setName(`离线待重试推送队列（${cfg.pendingQueue.length} 项）`)
+        .setDesc("此前因离线或限流暂存的 Bangumi 推送变更，可随时手动立即重试。")
+        .addButton((btn) => {
+          btn.setButtonText("立即重试队列").onClick(async () => {
+            btn.setDisabled(true);
+            try {
+              await syncSvc.flushBangumiPendingQueue(this.plugin, { silentNotice: false });
+              this.display();
+            } finally {
+              btn.setDisabled(false);
+            }
+          });
+        });
+    }
+  }
+
+  addSubtitleLearningSettings(container, compact = false, opts = {}) {
+    let subSvc = null;
+    try {
+      subSvc = require("./subtitle-timeline-service.js");
+    } catch (_) {}
+    if (!subSvc) return;
+
+    const cfg = subSvc.ensureSubtitleLearningSettings(this.plugin);
+    if (!opts.skipHeading) {
+      container.createEl("h4", {
+        cls: "bgm-settings-subhead",
+        text: "剧集台词单与学习制卡扩展"
+      });
+    }
+
+    const master = new Setting(container)
+      .setName("开启台词闪卡导出与 AnkiConnect 直推（默认关闭）")
+      .setDesc(
+        "关闭时「剧集台词单」保持纯正追番手札体验，完全隐藏制卡按钮；开启后可将任意台词连同原声片段与净画帧一键导出为 Obsidian 闪卡或直推本机 Anki。"
+      )
+      .addToggle((toggle) => {
+        toggle.setValue(cfg.enabled === true).onChange(async (value) => {
+          cfg.enabled = Boolean(value);
+          await this.plugin.saveSettings();
+          this.display();
+        });
+      });
+
+    master.addButton((btn) => {
+      btn.setButtonText("打开跨番搜台词").onClick(async () => {
+        if (typeof this.plugin.openEpisodeSubtitleTimelineModal === "function") {
+          await this.plugin.openEpisodeSubtitleTimelineModal(null, { initialMode: "global", allowSwitchAnime: true });
+        } else {
+          subSvc.openEpisodeSubtitleTimelineModal(this.plugin, null, { initialMode: "global", allowSwitchAnime: true });
+        }
+      });
+    });
+
+    if (compact || !cfg.enabled) return;
+
+    new Setting(container)
+      .setName("Obsidian 闪卡保存目录")
+      .setDesc("导出的双面 Markdown 闪卡（兼容 Spaced Repetition）默认保存路径。")
+      .addText((text) => {
+        text.setPlaceholder("附件/台词闪卡");
+        text.setValue(cfg.markdownFlashcardFolder || "附件/台词闪卡");
+        text.onChange(async (value) => {
+          cfg.markdownFlashcardFolder = String(value || "").trim() || "附件/台词闪卡";
+          await this.plugin.saveSettings();
+        });
+      });
+
+    const ankiSetting = new Setting(container)
+      .setName("AnkiConnect 本地地址")
+      .setDesc("直连本机回环地址并自动绕过系统代理（防止代理软件拦截 127.0.0.1），默认 http://127.0.0.1:8765。")
+      .addText((text) => {
+        text.setPlaceholder("http://127.0.0.1:8765");
+        text.setValue(cfg.ankiConnectUrl || "http://127.0.0.1:8765");
+        text.onChange(async (value) => {
+          cfg.ankiConnectUrl = String(value || "").trim() || "http://127.0.0.1:8765";
+          await this.plugin.saveSettings();
+        });
+      });
+
+    ankiSetting.addButton((btn) => {
+      btn.setButtonText("测试连通性").onClick(async () => {
+        btn.setDisabled(true);
+        btn.setButtonText("检测中…");
+        try {
+          const res = await subSvc.testAnkiConnectConnection(this.plugin);
+          new Notice(res.ok ? res.message : res.error, 4200);
+        } finally {
+          btn.setDisabled(false);
+          btn.setButtonText("测试连通性");
+        }
+      });
+    });
+
+    new Setting(container)
+      .setName("Anki 目标牌组名（Deck）")
+      .setDesc("直推 Anki 时写入的牌组名称（不存在时自动创建），支持 :: 子牌组层级。")
+      .addText((text) => {
+        text.setPlaceholder("Bangumi::动漫台词");
+        text.setValue(cfg.ankiDeckName || "Bangumi::动漫台词");
+        text.onChange(async (value) => {
+          cfg.ankiDeckName = String(value || "").trim() || "Bangumi::动漫台词";
+          await this.plugin.saveSettings();
+        });
+      });
   }
 
   addSeasonSettings(container) {

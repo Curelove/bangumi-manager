@@ -1080,6 +1080,47 @@ function openAnimeReviewStudioModal(plugin, item, options = {}) {
       }
 
       const headerActions = header.createDiv("curator-rs-header-actions");
+      if (this.item.subjectId) {
+        try {
+          const syncSvc = require("./bangumi-sync-service.js");
+          if (syncSvc && syncSvc.hasConfiguredBangumiToken(this.plugin)) {
+            const pushBgmBtn = headerActions.createEl("button", {
+              cls: "curator-dl-btn"
+            });
+            v07Core.setBtnIconLabel(pushBgmBtn, "cloud", "推至 Bangumi", 14);
+            pushBgmBtn.title = "一键将本番当前观看状态、已看集数、个人评分与最新精选短评推送同步至 Bangumi 云端";
+            pushBgmBtn.onclick = async () => {
+              pushBgmBtn.disabled = true;
+              try {
+                const shortComment = syncSvc.extractLatestShortReviewText(this.item);
+                const patch = {
+                  state: this.item.state || "在看",
+                  watchedEpisodes: Math.max(0, Number(this.item.watchedEpisodes) || 0)
+                };
+                if (this.item.personalScore !== null && this.item.personalScore !== undefined && Number(this.item.personalScore) > 0) {
+                  patch.score = Number(this.item.personalScore);
+                }
+                if (shortComment) {
+                  patch.comment = shortComment;
+                }
+                const res = await syncSvc.pushFullAnimeStateToBangumi(this.plugin, this.item, patch);
+                if (NoticeClass) {
+                  if (res && res.ok) {
+                    new NoticeClass(
+                      `已将《${this.item.name}》进度${patch.score ? "与评分" : ""}${shortComment ? "及精选短评" : ""}推送至 Bangumi`,
+                      3600
+                    );
+                  } else {
+                    new NoticeClass(`推送至 Bangumi 失败：${res?.error || "请检查令牌与网络"}`, 4500);
+                  }
+                }
+              } finally {
+                pushBgmBtn.disabled = false;
+              }
+            };
+          }
+        } catch (_) {}
+      }
       if (isDesktopNodeAvailable() && !isMobileEnv()) {
         let capSvc = null;
         try {
@@ -1262,6 +1303,42 @@ function openAnimeReviewStudioModal(plugin, item, options = {}) {
             }
             await this.submitComposer(!this.composerText.trim());
           }
+        };
+      }
+
+      if (isDesktopNodeAvailable() && !isMobileEnv()) {
+        const subTimelineBtn = compTopBar.createEl("button", {
+          cls: "curator-dl-btn",
+          attr: { type: "button", title: "打开当前剧集的交互式台词单，一键摘录台词、时间码与净画帧到此处" }
+        });
+        v07Core.setBtnIconLabel(subTimelineBtn, "list", "剧集台词单", 13);
+        subTimelineBtn.onclick = (e) => {
+          e.preventDefault();
+          try {
+            const subSvc = require("./subtitle-timeline-service.js");
+            if (subSvc && typeof subSvc.openEpisodeSubtitleTimelineModal === "function") {
+              subSvc.openEpisodeSubtitleTimelineModal(this.plugin, this.item, {
+                initialEpisode: Math.max(1, parseInt(this.composerEpStart, 10) || Math.max(1, Number(this.item.watchedEpisodes) || 1)),
+                onExcerptToReview: (payload) => {
+                  if (!payload) return;
+                  this.composerScopeMode = "single";
+                  if (payload.episode) this.composerEpStart = payload.episode;
+                  if (payload.timestamp) this.composerTimestamp = payload.timestamp;
+                  const prevText = String(this.composerText || "").trim();
+                  this.composerText = prevText ? `${prevText}\n${payload.text}` : payload.text;
+                  if (payload.image && payload.image.path) {
+                    const hasCover = this.composerImages.some((im) => im.isCover);
+                    this.composerImages.push({
+                      path: payload.image.path,
+                      isCover: !hasCover,
+                      resourceUrl: payload.image.resourceUrl || payload.image.fileUrl || ""
+                    });
+                  }
+                  this.render({ focusComposerText: true });
+                }
+              });
+            }
+          } catch (_) {}
         };
       }
 
