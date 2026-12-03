@@ -6188,8 +6188,8 @@ async function renderCuratorDesk(plugin, container, options = {}, helpers = {}) 
     };
   }
 
-  // v0.9.9 温和的「新版亮点纸签」：仅在已有真实动画馆藏且未读过 0.9.9 时在顶栏下方轻柔展示一次
-  const WHATS_NEW_VERSION = "0.9.9";
+  // v0.9.10 温和的「新版亮点纸签」：仅在已有真实动画馆藏且未读过 0.9.10 时在顶栏下方轻柔展示一次
+  const WHATS_NEW_VERSION = "0.9.10";
   const realAnimeList = items.filter((it) => it && !it.isSamplePreviewItem);
   if (
     !isZeroAnimeOnboarding &&
@@ -6215,7 +6215,7 @@ async function renderCuratorDesk(plugin, container, options = {}, helpers = {}) 
     v07Core.setBtnIconLabel(badge, "sparkles", `v${WHATS_NEW_VERSION}`, 12);
     wnTitleWrap.createEl("h3", {
       cls: "bm9-whatsnew-title",
-      text: "新版亮点 · 追番下载与本地建库更顺手了"
+      text: "伴随之章 · 看番续播、侧边手札与每周节目单上线"
     });
     const closeBtn = wnHead.createEl("button", {
       cls: "bm9-whatsnew-close",
@@ -6228,16 +6228,16 @@ async function renderCuratorDesk(plugin, container, options = {}, helpers = {}) 
     const wnList = wnCard.createEl("ul", { cls: "bm9-whatsnew-list" });
     const highlights = [
       {
-        title: "下载片源点映单",
-        desc: "默认进清爽快速模式，按实有片源动态快筛，右上角可无损切回专业模式。"
+        title: "续播断点与防快进进度",
+        desc: "直连 PotPlayer / MPV 记住秒级断点，首屏一键续看；看完经防快进复核后浮现微光确认条。"
       },
       {
-        title: "多下载器与单番覆写",
-        desc: "新增 qB WebUI 与 Motrix / Aria2 直连落盘，也支持比特彗星、迅雷与网盘磁力复制。"
+        title: "看番侧边手札胶囊",
+        desc: "看番展开自动暂停、支持 3 行实时台词一键摘录与净画帧截图，收起或提交后自动续播。"
       },
       {
-        title: "本地囤番批量建档",
-        desc: "扫描未建档番剧目录并预览核对 Bangumi 条目，一键建笔记原地绑定、不移动原视频。"
+        title: "每周追番节目单与 .ics",
+        desc: "首屏新增「节目单」场景，本地新集/已播待下一目了然，支持导出标准日历文件到手机与系统日历。"
       }
     ];
     for (const hl of highlights) {
@@ -6249,33 +6249,36 @@ async function renderCuratorDesk(plugin, container, options = {}, helpers = {}) 
     }
 
     const wnActs = wnCard.createDiv("bm9-whatsnew-actions");
-    const tryDlBtn = wnActs.createEl("button", {
+    const trySchedBtn = wnActs.createEl("button", {
       cls: "bm7-btn is-primary",
       attr: { type: "button" }
     });
-    v07Core.setBtnIconLabel(tryDlBtn, "download", "去试试快速下载", 13);
-    tryDlBtn.dataset.whatsNewAction = "try-quick-download";
-    tryDlBtn.onclick = () => {
-      const targetAnime =
-        realAnimeList.find((it) => it.state === "在看") || realAnimeList[0];
-      if (targetAnime && animeDownloadService && typeof animeDownloadService.openAnimeDownloadModal === "function") {
-        animeDownloadService.openAnimeDownloadModal(plugin, targetAnime, () => {
-          if (container._deskRuntime && typeof container._deskRuntime.refreshV07Stage === "function") {
-            container._deskRuntime.refreshV07Stage();
-          }
-        });
+    v07Core.setBtnIconLabel(trySchedBtn, "calendar", "查看本周节目单", 13);
+    trySchedBtn.dataset.whatsNewAction = "try-schedule";
+    trySchedBtn.onclick = () => {
+      if (container._deskRuntime && typeof container._deskRuntime.switchWorkspaceMode === "function") {
+        container._deskRuntime.switchWorkspaceMode("desk", { scrollToWorkspace: false });
+      }
+      const mountEl = container.querySelector(".bm7-stage-mount");
+      if (mountEl && mountEl._bm7StageController && typeof mountEl._bm7StageController.switchScene === "function") {
+        mountEl._bm7StageController.switchScene("schedule");
       }
     };
 
-    if (!isMobileTopbar && isDesktopNodeAvailable() && typeof plugin?.openLocalMediaLinkerModal === "function") {
-      const tryLocalBtn = wnActs.createEl("button", {
+    if (!isMobileTopbar && isDesktopNodeAvailable()) {
+      const tryCapBtn = wnActs.createEl("button", {
         cls: "bm7-btn",
         attr: { type: "button" }
       });
-      v07Core.setBtnIconLabel(tryLocalBtn, "folder", "本地批量建档", 13);
-      tryLocalBtn.dataset.whatsNewAction = "try-local-batch";
-      tryLocalBtn.onclick = async () => {
-        await plugin.openLocalMediaLinkerModal(null, { initialTab: "scan" });
+      v07Core.setBtnIconLabel(tryCapBtn, "layout", "预览看番侧边胶囊", 13);
+      tryCapBtn.dataset.whatsNewAction = "try-anime-capsule";
+      tryCapBtn.onclick = async () => {
+        try {
+          const capSvc = require("./game-floating-capsule-service.js");
+          if (capSvc && typeof capSvc.openAnimeCapsulePreview === "function") {
+            await capSvc.openAnimeCapsulePreview(plugin);
+          }
+        } catch (_) {}
       };
     }
 

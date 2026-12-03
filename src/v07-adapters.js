@@ -24,6 +24,10 @@ const seasonalRadarService = require("./seasonal-radar-service.js");
 const gameMultisourceApi = require("./game-multisource-api.js");
 const gameStatsService = require("./game-stats-and-groups-service.js");
 const localMediaIndexService = require("./local-media-index-service.js");
+const mediaCompanionCore = require("./media-companion-core.js");
+const broadcastScheduleService = require("./broadcast-schedule-service.js");
+const bangumiApi = require("./bangumi-api.js");
+const noteManager = require("./note-manager.js");
 let _cachedCapsuleSvc = null;
 function getDesktopCapsuleService() {
   if (isMobileEnv()) return null;
@@ -349,6 +353,7 @@ function createAnimeStageContext(plugin, items, deskRuntime = {}) {
     getCover,
     getKey: itemKey,
     getLocal,
+    getResumeInfo: (it, epNum) => mediaCompanionCore.getResumePosition(plugin, it, epNum),
     getAutoFollow: (it) =>
       animeDownloadService && typeof animeDownloadService.getAnimeAutoFollowState === "function"
         ? animeDownloadService.getAnimeAutoFollowState(plugin, it)
@@ -424,15 +429,16 @@ function createAnimeStageContext(plugin, items, deskRuntime = {}) {
       }
     },
     actions: {
-      play: async (it, local, ep) => {
+      play: async (it, local, ep, playOpts = {}) => {
         const targetEp =
           Number(ep) ||
           (local && Number(local.nextEpisodeNumber)) ||
           (Number(it && it.watchedEpisodes) || 0) + 1;
+        const tsParam = playOpts && playOpts.fromStart ? "" : String((playOpts && playOpts.timestamp) || "").trim();
         if (reviewStudioService && typeof reviewStudioService.launchVideoAtEpisodeAndTimestamp === "function") {
           const res = await reviewStudioService.launchVideoAtEpisodeAndTimestamp(plugin, it, {
             episode: targetEp,
-            timestamp: ""
+            timestamp: tsParam
           });
           if (res && res.ok) return;
         }
@@ -610,6 +616,117 @@ function createAnimeStageContext(plugin, items, deskRuntime = {}) {
           if (statusFilter) navOpts.statusFilter = statusFilter;
           if (query !== undefined && query !== null) navOpts.searchQuery = query;
           deskRuntime.switchWorkspaceMode("catalog", navOpts);
+        }
+      },
+      openAnimeCapsule: async (it, ep) => {
+        const cap = getDesktopCapsuleService();
+        if (!cap || typeof cap.activateAnimeSideCapsule !== "function") {
+          if (Notice) new Notice("看番侧边胶囊仅支持桌面端使用");
+          return;
+        }
+        const targetEp = Math.max(1, parseInt(ep, 10) || (Number(it?.watchedEpisodes) || 0) + 1);
+        let videoPath = "";
+        try {
+          if (reviewStudioService && typeof reviewStudioService.findLocalEpisodeVideoFile === "function") {
+            const matchEp = reviewStudioService.findLocalEpisodeVideoFile(it, targetEp, plugin);
+            if (matchEp && matchEp.found && matchEp.videoFile) {
+              videoPath = String(matchEp.videoFile);
+            }
+          }
+        } catch (_) {}
+        const resume =
+          mediaCompanionCore && typeof mediaCompanionCore.getResumePosition === "function"
+            ? mediaCompanionCore.getResumePosition(plugin, it, targetEp)
+            : null;
+        await cap.activateAnimeSideCapsule(
+          plugin,
+          {
+            item: it,
+            episode: targetEp,
+            videoPath,
+            precision: "episode_only",
+            positionSec: resume && Number.isFinite(Number(resume.positionSec)) ? Number(resume.positionSec) : null
+          },
+          {
+            source: "studio",
+            expanded: true
+          }
+        );
+      }
+    },
+    schedule: {
+      getCachedCalendar: () => broadcastScheduleService.getCachedBangumiCalendar(plugin),
+      fetchCalendar: (force = false) =>
+        broadcastScheduleService.fetchBangumiCalendar(plugin, { force: Boolean(force) }),
+      buildModel: (calendarDays) =>
+        broadcastScheduleService.buildBroadcastScheduleModel(plugin, items, calendarDays, {
+          desktop: !mobile,
+          getLocal,
+          getCover
+        }),
+      setWeekdayOverride: async (it, weekdayId) => {
+        const ok = await broadcastScheduleService.setAnimeBroadcastWeekdayOverride(plugin, it, weekdayId);
+        return ok;
+      },
+      exportIcs: async (entries) => broadcastScheduleService.exportBroadcastScheduleIcs(plugin, entries),
+      quickImportWant: async (entry) => {
+        if (!entry || !entry.subjectId) {
+          if (typeof plugin.openSingleAnimeImportModal === "function") {
+            plugin.openSingleAnimeImportModal(entry?.name || "");
+          }
+          return { ok: false, fallbackModal: true };
+        }
+        try {
+          const url = entry.bgmUrl || `https://bgm.tv/subject/${entry.subjectId}`;
+          const info = await bangumiApi.getAnimeDetail(url);
+          if (!info) throw new Error("未获取到 Bangumi 条目详情");
+          const seasonInfo = noteManager.getSeasonInfo(info.date || entry.airDate || "");
+          info.state = "想看";
+          info.recordDate = new Date().toISOString().slice(0, 10);
+          info.year = seasonInfo.year;
+          info.season = seasonInfo.season;
+          info.cover = await noteManager.saveCoverLocally(
+            plugin.app,
+            plugin.settings.coverFolder,
+            info.subjectId || entry.subjectId,
+            info.Poster || entry.cover || "",
+            info.PosterFallback || entry.cover || ""
+          );
+          if (!info.cover) throw new Error("未能保存封面图片");
+          await noteManager.createAnimeNote(plugin.app, plugin.settings, info, {
+            watchedEpisodes: "0",
+            watchUrl: "",
+            personalSummary: "",
+            downloadPath: "无",
+            netabaEmbedEnabled: plugin.settings.netabaEmbedEnabled,
+            animeInfoCollapsedByDefault: plugin.settings.animeInfoCollapsedByDefault === true,
+            netabaCollapsedByDefault: plugin.settings.netabaCollapsedByDefault,
+            netabaUserId: plugin.settings.netabaUserId,
+            netabaCompareUrl: plugin.settings.netabaCompareUrl,
+            netabaCompareTitle: plugin.settings.netabaCompareTitle,
+            netabaDefaultPage: plugin.settings.netabaDefaultPage,
+            netabaShowToolbar: plugin.settings.netabaShowToolbar,
+            netabaEmbedHeight: plugin.settings.netabaEmbedHeight
+          });
+          if (Notice) new Notice(`已将《${info.name || entry.name}》加入「想看」并创建笔记`);
+          if (typeof deskRuntime.refreshStage === "function") {
+            deskRuntime.refreshStage();
+          } else if (deskRuntime.rootContainer && typeof plugin.renderScoreDashboard === "function") {
+            await plugin.renderScoreDashboard(deskRuntime.rootContainer, deskRuntime.deskOptions || {});
+          }
+          return { ok: true, name: info.name || entry.name };
+        } catch (err) {
+          if (Notice) {
+            new Notice(`一键加入想看失败：${err?.message || "请改用导入窗口"}`, 4800);
+          }
+          return { ok: false, error: err?.message || "import_failed" };
+        }
+      },
+      openImportModal: (name) => {
+        if (typeof plugin.openSingleAnimeImportModal === "function") {
+          plugin.openSingleAnimeImportModal(String(name || ""));
+        } else if (typeof plugin.openSearchModal === "function") {
+          plugin.openSearchModal();
         }
       }
     },

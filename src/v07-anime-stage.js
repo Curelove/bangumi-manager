@@ -722,10 +722,31 @@ function renderAnimeStage(host, ctx) {
   let targetSeasonYear = "";
   let targetSeasonMonth = "";
 
-  const spotByScene = { watching: 0, downloaded: 0, seasonal: 0 };
-  const currentHeroKeyByScene = { watching: null, downloaded: null, seasonal: null };
+  const spotByScene = { watching: 0, downloaded: 0, seasonal: 0, schedule: 0 };
+  const currentHeroKeyByScene = { watching: null, downloaded: null, seasonal: null, schedule: null };
   let quipOpenForKey = null;
   let mutationSeq = 0;
+
+  // v0.9.10 第 4 场景「节目单」运行态
+  const initialTodayWd = (() => {
+    const jsDay = new Date().getDay();
+    return jsDay === 0 ? 7 : jsDay;
+  })();
+  let scheduleViewMode = "mine"; // "mine" | "all"
+  let scheduleSelectedDay = initialTodayWd;
+  const cachedCalInit =
+    ctx.schedule && typeof ctx.schedule.getCachedCalendar === "function"
+      ? ctx.schedule.getCachedCalendar()
+      : { days: [], fetchedAtMs: 0, hasData: false };
+  let scheduleCalendarDays = Array.isArray(cachedCalInit.days) ? cachedCalInit.days : [];
+  const scheduleFetchState = {
+    loading: false,
+    fetched: Boolean(cachedCalInit.hasData && Date.now() - (Number(cachedCalInit.fetchedAtMs) || 0) < 6 * 3600 * 1000),
+    stale: false,
+    offline: false,
+    updatedAt: Number(cachedCalInit.fetchedAtMs) || 0
+  };
+  let scheduleModelCache = null;
 
   const sceneDefs = [
     {
@@ -755,6 +776,15 @@ function renderAnimeStage(host, ctx) {
       seasonHint: "",
       emptyTitle: "还没有当季开播的收藏作品",
       emptySub: "在顶栏导入或搜索添加本季新番后，这里会按开播档期集中呈现。"
+    },
+    {
+      value: "schedule",
+      label: "节目单",
+      count: 0,
+      pool: [],
+      isSchedule: true,
+      emptyTitle: "本周追番排期暂空",
+      emptySub: "可切换至「当季全网连载」发现新番，或为正在看的番剧核对开播星期。"
     }
   ];
 
@@ -827,7 +857,16 @@ function renderAnimeStage(host, ctx) {
     sceneDefs[2].pool = seasonalPool;
     sceneDefs[2].seasonHint = seasonDisplayLabel(targetSeasonYear, targetSeasonMonth);
 
+    if (ctx.schedule && typeof ctx.schedule.buildModel === "function") {
+      scheduleModelCache = ctx.schedule.buildModel(scheduleCalendarDays);
+      sceneDefs[3].count = scheduleModelCache ? scheduleModelCache.mineCount : 0;
+    } else {
+      scheduleModelCache = null;
+      sceneDefs[3].count = 0;
+    }
+
     for (const sc of sceneDefs) {
+      if (sc.isSchedule) continue;
       const p = sc.pool;
       if (!p.length) {
         spotByScene[sc.value] = 0;
@@ -850,8 +889,8 @@ function renderAnimeStage(host, ctx) {
 
   let activeScene = sceneDefs.some((s) => s.value === ctx.heroScene) ? ctx.heroScene : "watching";
   const initialDef = sceneDefs.find((s) => s.value === activeScene);
-  if (initialDef && initialDef.pool.length === 0) {
-    const nonEmpty = sceneDefs.find((s) => s.pool.length > 0);
+  if (initialDef && !initialDef.isSchedule && initialDef.pool.length === 0) {
+    const nonEmpty = sceneDefs.find((s) => !s.isSchedule && s.pool.length > 0);
     if (nonEmpty) activeScene = nonEmpty.value;
   }
 
@@ -1002,11 +1041,29 @@ function renderAnimeStage(host, ctx) {
     );
   };
 
-  const openHeroMoreMenu = (anchorBtn, item, info, local, bgmUrl, watchMeta, onUpdated) => {
+  const openHeroMoreMenu = (anchorBtn, item, info, local, bgmUrl, watchMeta, onUpdated, resumeInfo = null) => {
     popover(
       anchorBtn,
       (box, close) => {
         box.appendChild(h("div.bm7-pop-title", { text: `《${item.name}》操作` }));
+
+        if (resumeInfo && info.next && info.hasLocalNext && actions.play) {
+          box.appendChild(
+            menuItem("play", `从头播放第 ${info.next} 集`, () => {
+              close();
+              actions.play(item, local, info.next, { fromStart: true });
+            })
+          );
+        }
+
+        if (desktop && actions.openAnimeCapsule) {
+          box.appendChild(
+            menuItem("layout", "打开看番侧边胶囊", () => {
+              close();
+              actions.openAnimeCapsule(item, info.next || info.watched || 1);
+            })
+          );
+        }
 
         if (info.watched > 0 && actions.stepBack) {
           box.appendChild(
@@ -1326,6 +1383,432 @@ function renderAnimeStage(host, ctx) {
     return rail;
   };
 
+  const openScheduleWeekdayPopover = (anchorBtn, entry) => {
+    if (!entry || !entry.item || !ctx.schedule || typeof ctx.schedule.setWeekdayOverride !== "function") return;
+    popover(
+      anchorBtn,
+      (box, close) => {
+        box.appendChild(h("div.bm7-pop-title", { text: `调整《${entry.name}》每周更新日` }));
+        const dayNames = [
+          { id: 1, label: "周一更新" },
+          { id: 2, label: "周二更新" },
+          { id: 3, label: "周三更新" },
+          { id: 4, label: "周四更新" },
+          { id: 5, label: "周五更新" },
+          { id: 6, label: "周六更新" },
+          { id: 7, label: "周日更新" }
+        ];
+        const gridBtns = h(
+          "div.bm10-sched-wd-grid",
+          dayNames.map((d) =>
+            h("button.bm10-sched-wd-chip", {
+              cls: Number(entry.weekdayId) === d.id ? "is-active" : "",
+              attr: { type: "button" },
+              text: d.label.slice(0, 2),
+              on: {
+                click: async () => {
+                  close();
+                  await ctx.schedule.setWeekdayOverride(entry.item, d.id);
+                  scheduleSelectedDay = d.id;
+                  recomputePools(true);
+                  paintHero({ inPlace: false });
+                }
+              }
+            })
+          )
+        );
+        box.appendChild(gridBtns);
+        if (entry.weekdaySource === "override") {
+          box.appendChild(
+            menuItem("undo", "恢复自动推导更新日", async () => {
+              close();
+              await ctx.schedule.setWeekdayOverride(entry.item, null);
+              recomputePools(true);
+              paintHero({ inPlace: false });
+            })
+          );
+        }
+      },
+      { width: 248, alignRight: true }
+    );
+  };
+
+  const triggerScheduleCalendarFetch = (force = false) => {
+    if (!ctx.schedule || typeof ctx.schedule.fetchCalendar !== "function") return;
+    if (scheduleFetchState.loading) return;
+    scheduleFetchState.loading = true;
+    ctx.schedule
+      .fetchCalendar(force)
+      .then((res) => {
+        scheduleFetchState.loading = false;
+        scheduleFetchState.fetched = true;
+        if (res && Array.isArray(res.days) && res.days.length > 0) {
+          scheduleCalendarDays = res.days;
+        }
+        scheduleFetchState.stale = Boolean(res && res.fromCache);
+        scheduleFetchState.offline = Boolean(res && res.offlineFallback);
+        scheduleFetchState.updatedAt = Number(res && (res.fetchedAtMs || res.updatedAt)) || scheduleFetchState.updatedAt;
+        recomputePools(true);
+        if (heroArea.isConnected && activeScene === "schedule") {
+          paintHero({ inPlace: false });
+        }
+      })
+      .catch(() => {
+        scheduleFetchState.loading = false;
+        scheduleFetchState.fetched = true;
+        scheduleFetchState.offline = true;
+        if (heroArea.isConnected && activeScene === "schedule") {
+          paintHero({ inPlace: false });
+        }
+      });
+  };
+
+  const renderScheduleHero = () => {
+    grid.classList.add("is-schedule-active");
+    if (!scheduleFetchState.fetched && !scheduleFetchState.loading) {
+      triggerScheduleCalendarFetch(false);
+    }
+
+    const model =
+      scheduleModelCache ||
+      (ctx.schedule && typeof ctx.schedule.buildModel === "function"
+        ? ctx.schedule.buildModel(scheduleCalendarDays)
+        : {
+            todayWeekdayId: initialTodayWd,
+            mineDays: [],
+            allDays: [],
+            mineEntries: [],
+            allEntries: [],
+            mineCount: 0,
+            allCount: 0
+          });
+    scheduleModelCache = model;
+    sceneDefs[3].count = model.mineCount || 0;
+
+    const isAllMode = scheduleViewMode === "all";
+    const activeDays = isAllMode ? model.allDays : model.mineDays;
+    const activeEntries = isAllMode ? model.allEntries : model.mineEntries;
+    const todayMeta = activeDays.find((d) => d.isToday) || activeDays[0] || { cn: "今日" };
+
+    const viewSwitch = segmented(
+      [
+        { value: "mine", label: "我的追番", count: model.mineCount || 0 },
+        { value: "all", label: "全网连载", count: model.allCount || 0 }
+      ],
+      scheduleViewMode,
+      (nextMode) => {
+        if (nextMode === scheduleViewMode) return;
+        scheduleViewMode = nextMode;
+        paintHero({ inPlace: false });
+      },
+      "is-small bm10-sched-view-seg"
+    );
+
+    const exportBtn = h(
+      "button.bm10-sched-tool-btn",
+      {
+        attr: {
+          type: "button",
+          title: "将当前追番排期导出为标准 .ics 日历文件，可导入系统或手机日历"
+        },
+        on: {
+          click: async () => {
+            if (!ctx.schedule || typeof ctx.schedule.exportIcs !== "function") return;
+            const list = model.mineEntries && model.mineEntries.length > 0 ? model.mineEntries : activeEntries;
+            await ctx.schedule.exportIcs(list);
+          }
+        }
+      },
+      [icon("calendar", 13), h("span", { text: "导出 .ics" })]
+    );
+
+    const refreshBtn = h(
+      "button.bm10-sched-tool-btn.is-icon-only",
+      {
+        attr: {
+          type: "button",
+          title: "刷新 Bangumi 本季每周放送表"
+        },
+        on: {
+          click: () => {
+            triggerScheduleCalendarFetch(true);
+            paintHero({ inPlace: false });
+          }
+        }
+      },
+      [icon("refresh", 13)]
+    );
+
+    let statusText = `今日 · ${todayMeta.cn}`;
+    if (scheduleFetchState.loading) {
+      statusText += " · 正在同步 Bangumi 本季放送表…";
+    } else if (scheduleFetchState.offline) {
+      statusText += " · 离线模式（按本地首播日期与手动排期展示）";
+    } else if (isAllMode) {
+      statusText += ` · 当季连载共 ${model.allCount || 0} 部`;
+    } else if (model.mineCount > 0) {
+      const readyCnt = (model.mineEntries || []).filter((e) => e.badge && e.badge.state === "local_ready").length;
+      statusText += readyCnt > 0 ? ` · 本周追番 ${model.mineCount} 部（${readyCnt} 部本地已有新集）` : ` · 本周追番 ${model.mineCount} 部`;
+    }
+
+    const shell = h("div.bm10-sched-shell", {
+      attr: { "data-hero-scene": "schedule", "data-schedule-view": scheduleViewMode }
+    });
+
+    shell.appendChild(
+      h("div.bm10-sched-head", [
+        h("div.bm10-sched-head-left", [
+          buildSceneTabs(),
+          h("span.bm10-sched-status", { text: statusText })
+        ]),
+        h("div.bm10-sched-head-right", [
+          viewSwitch,
+          exportBtn,
+          refreshBtn,
+          buildLayoutToggleButton()
+        ])
+      ])
+    );
+
+    if (!isAllMode && (!model.mineEntries || model.mineEntries.length === 0)) {
+      shell.appendChild(
+        h("div.bm10-sched-empty", [
+          h("h3.bm10-sched-empty-title", { text: "本周追番节目单暂空" }),
+          h("p.bm10-sched-empty-sub", {
+            text: "当前没有命中本季放送表或近期开播的「在看 / 想看」作品。你可以切到「全网连载」挑几部新番一键加入想看。"
+          }),
+          h("div.bm10-sched-empty-actions", [
+            button("浏览当季全网连载", {
+              icon: "compass",
+              variant: "primary",
+              onClick: () => {
+                scheduleViewMode = "all";
+                if (!scheduleFetchState.fetched) triggerScheduleCalendarFetch(false);
+                paintHero({ inPlace: false });
+              }
+            }),
+            ctx.addNew
+              ? button("导入新番", {
+                  icon: "plus",
+                  onClick: () => ctx.addNew()
+                })
+              : null
+          ])
+        ])
+      );
+      clear(heroArea);
+      heroArea.appendChild(shell);
+      return;
+    }
+
+    const daybar = h("div.bm10-sched-daybar", { attr: { role: "tablist", "aria-label": "选择星期" } });
+    const colsGrid = h("div.bm10-sched-grid");
+
+    const syncSelectedDayDom = (nextDayId) => {
+      scheduleSelectedDay = nextDayId;
+      daybar.querySelectorAll(".bm10-sched-daypill").forEach((btn) => {
+        const isSel = Number(btn.dataset.wd) === nextDayId;
+        btn.classList.toggle("is-active", isSel);
+        btn.setAttribute("aria-selected", isSel ? "true" : "false");
+      });
+      colsGrid.querySelectorAll(".bm10-sched-col").forEach((col) => {
+        col.classList.toggle("is-day-selected", Number(col.dataset.wd) === nextDayId);
+      });
+    };
+
+    for (const day of activeDays) {
+      const isSelected = Number(day.weekdayId) === Number(scheduleSelectedDay);
+      const pill = h(
+        "button.bm10-sched-daypill",
+        {
+          cls: [day.isToday ? "is-today" : "", isSelected ? "is-active" : ""].filter(Boolean).join(" "),
+          attr: {
+            type: "button",
+            role: "tab",
+            "aria-selected": isSelected ? "true" : "false",
+            "data-wd": String(day.weekdayId)
+          },
+          on: { click: () => syncSelectedDayDom(day.weekdayId) }
+        },
+        [
+          h("span.bm10-sched-daypill-name", { text: day.cn }),
+          h("span.bm10-sched-daypill-cnt", { text: String(day.entries.length) })
+        ]
+      );
+      daybar.appendChild(pill);
+
+      const colList = h("div.bm10-sched-col-list");
+      if (!day.entries.length) {
+        colList.appendChild(h("div.bm10-sched-col-empty", { text: "暂无更新" }));
+      } else {
+        for (const entry of day.entries) {
+          const card = h("article.bm10-sched-card", {
+            cls: entry.inVault ? "is-in-vault" : "is-catalog-only"
+          });
+
+          const coverWrap = h(
+            "div.bm10-sched-card-cover",
+            {
+              on: {
+                click: () => {
+                  if (entry.inVault && entry.item && actions.openNote) actions.openNote(entry.item);
+                  else if (entry.bgmUrl && actions.openWeb) actions.openWeb(entry.item || null, entry.bgmUrl);
+                }
+              }
+            },
+            [coverEl(entry.cover, entry.name)]
+          );
+
+          const metaBits = [];
+          if (entry.inVault) {
+            if (entry.watchState === "想看") {
+              metaBits.push("想看");
+            } else {
+              metaBits.push(
+                entry.totalEpisodes
+                  ? `EP ${entry.watchedEpisodes}/${entry.totalEpisodes}`
+                  : `已看 ${entry.watchedEpisodes} 集`
+              );
+            }
+          }
+          if (entry.rating !== null && entry.rating !== undefined && Number.isFinite(Number(entry.rating))) {
+            metaBits.push(`★ ${Number(entry.rating).toFixed(1)}`);
+          } else if (entry.airDate && !entry.inVault) {
+            metaBits.push(String(entry.airDate).slice(5));
+          }
+
+          const titleEl = h("div.bm10-sched-card-title", {
+            text: entry.name,
+            title: entry.name,
+            on: {
+              click: () => {
+                if (entry.inVault && entry.item && actions.openNote) actions.openNote(entry.item);
+                else if (entry.bgmUrl && actions.openWeb) actions.openWeb(entry.item || null, entry.bgmUrl);
+              }
+            }
+          });
+
+          const metaEl = h("div.bm10-sched-card-meta", {
+            text: metaBits.join(" · ") || (entry.inVault ? "连载追番" : "本季连载")
+          });
+
+          const footRow = h("div.bm10-sched-card-foot");
+
+          if (entry.inVault) {
+            const b = entry.badge || { state: "scheduled", label: `${day.cn}更新`, tone: "muted", action: "open" };
+            const badgeBtn = h(
+              "button.bm10-sched-badge",
+              {
+                cls: `is-${b.tone || "muted"}`,
+                attr: { type: "button", title: b.label },
+                on: {
+                  click: (ev) => {
+                    ev.stopPropagation();
+                    if (b.action === "play" && actions.play && entry.item) {
+                      actions.play(entry.item, entry.local, b.targetEp);
+                    } else if (b.action === "download" && actions.openDownload && entry.item) {
+                      actions.openDownload(entry.item, () => {
+                        recomputePools(true);
+                        paintHero({ inPlace: false });
+                      });
+                    } else if (entry.item && actions.openNote) {
+                      actions.openNote(entry.item);
+                    }
+                  }
+                }
+              },
+              [h("span", { text: b.label })]
+            );
+            const wdBtn = h(
+              "button.bm10-sched-wd-btn",
+              {
+                attr: {
+                  type: "button",
+                  title: entry.weekdaySource === "override" ? "已手动指定更新日（点击调整）" : "调整每周更新日"
+                },
+                cls: entry.weekdaySource === "override" ? "is-overridden" : "",
+                on: {
+                  click: (ev) => {
+                    ev.stopPropagation();
+                    openScheduleWeekdayPopover(ev.currentTarget, entry);
+                  }
+                }
+              },
+              [icon("calendar", 12)]
+            );
+            footRow.append(badgeBtn, wdBtn);
+          } else {
+            const wantBtn = h(
+              "button.bm10-sched-badge.is-want",
+              {
+                attr: { type: "button", title: "从 Bangumi 拉取详情并一键加入「想看」" },
+                on: {
+                  click: async (ev) => {
+                    ev.stopPropagation();
+                    if (!ctx.schedule || typeof ctx.schedule.quickImportWant !== "function") return;
+                    wantBtn.disabled = true;
+                    wantBtn.textContent = "加入中…";
+                    const res = await ctx.schedule.quickImportWant(entry);
+                    if (!res || !res.ok) {
+                      wantBtn.disabled = false;
+                      wantBtn.textContent = "+ 想看";
+                    }
+                  }
+                }
+              },
+              [h("span", { text: "+ 想看" })]
+            );
+            const detailBtn = h(
+              "button.bm10-sched-wd-btn",
+              {
+                attr: { type: "button", title: "打开导入窗口或查看 Bangumi 详情" },
+                on: {
+                  click: (ev) => {
+                    ev.stopPropagation();
+                    if (ctx.schedule && typeof ctx.schedule.openImportModal === "function") {
+                      ctx.schedule.openImportModal(entry.name);
+                    } else if (entry.bgmUrl && actions.openWeb) {
+                      actions.openWeb(null, entry.bgmUrl);
+                    }
+                  }
+                }
+              },
+              [icon("plus", 12)]
+            );
+            footRow.append(wantBtn, detailBtn);
+          }
+
+          card.append(coverWrap, h("div.bm10-sched-card-body", [titleEl, metaEl, footRow]));
+          colList.appendChild(card);
+        }
+      }
+
+      const col = h(
+        "section.bm10-sched-col",
+        {
+          cls: [day.isToday ? "is-today" : "", isSelected ? "is-day-selected" : ""].filter(Boolean).join(" "),
+          attr: { "data-wd": String(day.weekdayId) }
+        },
+        [
+          h("header.bm10-sched-col-head", [
+            h("span.bm10-sched-col-day", [
+              day.isToday ? h("span.bm10-sched-today-tag", { text: "今日" }) : null,
+              h("span", { text: day.cn })
+            ]),
+            h("span.bm10-sched-col-cnt", { text: String(day.entries.length) })
+          ]),
+          colList
+        ]
+      );
+      colsGrid.appendChild(col);
+    }
+
+    shell.append(daybar, colsGrid);
+    clear(heroArea);
+    heroArea.appendChild(shell);
+    if (themeRoot._bm8GlowMotion) themeRoot._bm8GlowMotion.refresh();
+  };
+
   const paintHero = (rawOpts) => {
     const opts =
       typeof rawOpts === "boolean"
@@ -1335,6 +1818,12 @@ function renderAnimeStage(host, ctx) {
         : rawOpts || {};
 
     const renderHeroDom = (allowInPlace) => {
+      if (activeScene === "schedule") {
+        renderScheduleHero();
+        return;
+      }
+      grid.classList.remove("is-schedule-active");
+
       const curDef = sceneDefs.find((s) => s.value === activeScene) || sceneDefs[0];
       const pool = curDef.pool || [];
 
@@ -1423,15 +1912,26 @@ function renderAnimeStage(host, ctx) {
           }
         });
 
+      const resumeInfo =
+        info.next && typeof ctx.getResumeInfo === "function" ? ctx.getResumeInfo(item, info.next) : null;
+
       let primaryBtn = null;
       let secondaryBtn = null;
 
       if (info.next && info.hasLocalNext && actions.play) {
-        primaryBtn = button(`播放第 ${info.next} 集`, {
-          icon: "play",
-          variant: "primary",
-          onClick: () => actions.play(item, local, info.next)
-        });
+        const hasResume = Boolean(resumeInfo && resumeInfo.formattedTime);
+        primaryBtn = button(
+          hasResume ? `继续看第 ${info.next} 集 · ${resumeInfo.formattedTime}` : `播放第 ${info.next} 集`,
+          {
+            icon: "play",
+            variant: "primary",
+            title: hasResume
+              ? `从上次观看断点 ${resumeInfo.formattedTime} 继续播放（在「⋯」菜单可选择从头播放）`
+              : `使用本地播放器播放第 ${info.next} 集`,
+            onClick: () =>
+              actions.play(item, local, info.next, hasResume ? { timestamp: resumeInfo.formattedTime } : {})
+          }
+        );
         secondaryBtn = buildMarkNextBtn(false);
       } else if (info.next && watchMeta.kind === "streaming" && watchMeta.url && actions.openWeb) {
         const streamLabel = watchMeta.siteLabel
@@ -1501,7 +2001,16 @@ function renderAnimeStage(host, ctx) {
         : null;
 
       const moreBtn = iconButton("more", "更多操作", (e) =>
-        openHeroMoreMenu(e.currentTarget, item, info, local, bgmUrl, watchMeta, () => paintHero({ inPlace: true }))
+        openHeroMoreMenu(
+          e.currentTarget,
+          item,
+          info,
+          local,
+          bgmUrl,
+          watchMeta,
+          () => paintHero({ inPlace: true }),
+          resumeInfo
+        )
       );
 
       // 舞台内嵌「随手记一句」展开条
@@ -1963,6 +2472,13 @@ function renderAnimeStage(host, ctx) {
     el: stage,
     applyItemMutation,
     openInsights: (tab) => openAnimeInsightsDrawer(themeRoot, ctx, tab),
+    switchScene: (nextVal) => {
+      if (!sceneDefs.some((s) => s.value === nextVal)) return;
+      activeScene = nextVal;
+      quipOpenForKey = null;
+      if (typeof ctx.onHeroSceneChange === "function") ctx.onHeroSceneChange(nextVal);
+      paintHero({ animate: true, transition: "ink", dir: 1 });
+    },
     refresh(next) {
       if (next && Array.isArray(next.items)) items = next.items;
       return renderAnimeStage(host, Object.assign({}, ctx, next || {}));

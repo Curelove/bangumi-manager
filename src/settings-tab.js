@@ -55,6 +55,13 @@ function getSettingsPlaytimeTrackerService() {
   }
   return _cachedSettingsPlaytimeTrackerService;
 }
+let _cachedSettingsMediaCompanionCore = null;
+function getSettingsMediaCompanionCore() {
+  if (!_cachedSettingsMediaCompanionCore) {
+    _cachedSettingsMediaCompanionCore = require("./media-companion-core");
+  }
+  return _cachedSettingsMediaCompanionCore;
+}
 
 if (!Modal) {
   throw new Error("主插件没有传入 Modal。");
@@ -1169,9 +1176,9 @@ module.exports = function createSettingsTabClass({
     "弹弹play": ["播放器"],
     dandan: ["播放器"],
     dandanplay: ["播放器"],
-    pot: ["播放器"],
-    potplayer: ["播放器"],
-    mpv: ["播放器"],
+    pot: ["播放器", "观片伴随"],
+    potplayer: ["播放器", "观片伴随", "看番侧边胶囊"],
+    mpv: ["播放器", "观片伴随", "看番侧边胶囊"],
     vlc: ["播放器"],
     mpc: ["播放器"],
     "空降": ["播放器", "观片手札"],
@@ -1213,9 +1220,13 @@ module.exports = function createSettingsTabClass({
     pftb: ["评分同步", "评分数据"],
     "旧版": ["兼容升级", "旧版"],
     "快照": ["markdown 番剧档案馆"],
-    "悬浮": ["桌面侧边手札胶囊", "侧边窄条"],
-    "悬浮窗": ["桌面侧边手札胶囊", "侧边窄条"],
-    "后台": ["离线后台守卫", "游戏时长"],
+    "悬浮": ["桌面侧边手札胶囊", "侧边窄条", "看番侧边胶囊"],
+    "悬浮窗": ["桌面侧边手札胶囊", "侧边窄条", "看番侧边胶囊"],
+    "伴随": ["观片伴随", "看番侧边胶囊", "断点"],
+    "看番": ["观片伴随", "看番侧边胶囊", "断点", "看完判定"],
+    "断点": ["观片伴随", "看番侧边胶囊", "续播断点"],
+    "暂停": ["展开看番侧边胶囊时自动暂停视频", "观片伴随"],
+    "后台": ["离线后台守卫", "游戏时长", "统一后台进程感知"],
     "离线": ["离线后台守卫", "游戏时长"],
     "自启": ["开机自动启动", "离线后台守卫"],
     "时长": ["游戏时长", "离线后台守卫"]
@@ -1226,13 +1237,13 @@ module.exports = function createSettingsTabClass({
     {
       key: "intent-play",
       label: "播放本地视频",
-      hint: "本地动画目录、视频播放器联动、FFmpeg 与本地视频更新检查",
+      hint: "本地动画目录、视频播放器联动、观片伴随胶囊、FFmpeg 与本地视频更新检查",
       match: (rec) => {
         const n = rec.origNameText || "";
         if (/季度视图策略/.test(n)) return false;
         return (
           rec.sectionTitle === "本地播放与状态检查" ||
-          /本地动画根目录|新下载默认保存目录|本地视频关联|FFmpeg|本地视频播放器|自定义视频播放器|立即检查全部本地状态|观片手札图片目录/.test(n)
+          /本地动画根目录|新下载默认保存目录|本地视频关联|FFmpeg|本地视频播放器|自定义视频播放器|立即检查全部本地状态|观片手札图片目录|观片伴随|看番侧边胶囊|自动暂停|断点|看完判定|统一后台进程感知/.test(n)
         );
       }
     },
@@ -3077,6 +3088,7 @@ module.exports = function createSettingsTabClass({
       });
 
     if (!isMobile) {
+      this.addAnimeCompanionSettings(container, true);
       this.addGamePlaytimeTrackerSettings(container, true);
       this.addGameCapsuleSettings(container, true);
     }
@@ -3243,6 +3255,7 @@ module.exports = function createSettingsTabClass({
         text: "本地播放与状态检查"
       });
       this.addReviewAndPlayerSettings(container, false);
+      this.addAnimeCompanionSettings(container, false);
       this.addCheckSettings(container);
       this.addSeasonSettings(container);
     }
@@ -5861,6 +5874,10 @@ await this.saveAndSynchronizeNoteScores();
   }
 
   addCheckSettings(container) {
+    container.createEl("h4", {
+      cls: "bgm-settings-subhead",
+      text: "本地视频目录定时检查"
+    });
     new Setting(container).setName("\u540E\u53F0\u68C0\u67E5\u95F4\u9694").setDesc(
       this.plugin.settings.mode === "lazy" ? "\u63D2\u4EF6\u901A\u5E38\u4F1A\u81EA\u52A8\u68C0\u67E5\uFF1B\u8FD9\u91CC\u53EF\u4EE5\u8C03\u6574\u81EA\u52A8\u68C0\u67E5\u95F4\u9694\u3002" : "\u63D2\u4EF6\u542F\u52A8\u540E\u3001\u4FDD\u5B58\u76EE\u6807\u7B14\u8BB0\u540E\u4EE5\u53CA\u6309\u7167\u6B64\u95F4\u9694\u81EA\u52A8\u68C0\u67E5\u672C\u5730\u89C6\u9891\u3002"
     ).addText((text) => {
@@ -6207,23 +6224,138 @@ await this.saveAndSynchronizeNoteScores();
         });
     }
 
-    new Setting(container)
-      .setName("全屏游戏展开打字时的任务栏处理")
-      .setDesc(
-        "平时浏览、悬停或勾选待办采用无焦点置顶，不会唤出底部任务栏；点进文本框打字时，可选择临时自动收起系统任务栏（收起手札即刻还原），或保持系统默认。"
-      )
-      .addDropdown((dd) => {
-        dd.addOptions({
-          ask: "首次开启时询问我",
-          auto_hide: "打字时临时收起系统任务栏（收起即还原）",
-          keep_system: "不修改系统设置（允许任务栏浮现）"
+      new Setting(container)
+        .setName("全屏游戏展开打字时的任务栏处理")
+        .setDesc(
+          "平时浏览、悬停或勾选待办采用无焦点置顶，不会唤出底部任务栏；点进文本框打字时，可选择临时自动收起系统任务栏（收起手札即刻还原），或保持系统默认。"
+        )
+        .addDropdown((dd) => {
+          dd.addOptions({
+            ask: "首次开启时询问我",
+            auto_hide: "打字时临时收起系统任务栏（收起即还原）",
+            keep_system: "不修改系统设置（允许任务栏浮现）"
+          });
+          dd.setValue(cfg.taskbarPolicy || "ask");
+          dd.onChange(async (value) => {
+            cfg.taskbarPolicy = value;
+            await this.plugin.saveSettings();
+          });
         });
-        dd.setValue(cfg.taskbarPolicy || "ask");
-        dd.onChange(async (value) => {
-          cfg.taskbarPolicy = value;
+  }
+
+  addAnimeCompanionSettings(container, compact = false, opts = {}) {
+    if (isMobileEnv()) return;
+    const companionCore = getSettingsMediaCompanionCore();
+    const capsuleSvc = getSettingsCapsuleService();
+    if (!companionCore) return;
+
+    const cfg = companionCore.ensureAnimeCompanionSettings(this.plugin);
+    if (!opts.skipHeading) {
+      container.createEl(compact ? "h4" : "h4", {
+        cls: "bgm-settings-subhead",
+        text: "观片伴随与看番侧边胶囊"
+      });
+    }
+
+    const masterSetting = new Setting(container)
+      .setName("开启观片伴随与看番侧边胶囊")
+      .setDesc(
+        "PotPlayer / MPV 支持秒级进度感知、断点记忆、展开写手札自动暂停与防快进看完判定；弹弹play / VLC 诚实提供剧集级伴随、台词摘录与手动时间码（不伪造秒数）。"
+      )
+      .addToggle((toggle) => {
+        toggle.setValue(cfg.enabled !== false).onChange(async (value) => {
+          cfg.enabled = Boolean(value);
+          await this.plugin.saveSettings();
+          companionCore.refreshAnimeCompanionLifecycle(this.plugin);
+          this.display();
+        });
+      });
+
+    if (capsuleSvc && typeof capsuleSvc.openAnimeCapsulePreview === "function") {
+      masterSetting.addButton((btn) => {
+        btn.setButtonText("预览看番侧边胶囊").onClick(async () => {
+          await capsuleSvc.openAnimeCapsulePreview(this.plugin);
+        });
+      });
+    }
+
+    if (!cfg.enabled) return;
+
+    new Setting(container)
+      .setName("自动感知外置播放器并收拢看番侧边胶囊")
+      .setDesc(
+        "检测到本机 PotPlayer、MPV、IINA、弹弹play 或 VLC 正在播放已收录番剧时，在屏幕边缘无焦点收拢出看番窄条；关闭播放器后自动收起。"
+      )
+      .addToggle((toggle) => {
+        toggle.setValue(cfg.autoDetectExternalPlayer !== false).onChange(async (value) => {
+          cfg.autoDetectExternalPlayer = Boolean(value);
+          await this.plugin.saveSettings();
+          companionCore.refreshAnimeCompanionLifecycle(this.plugin);
+        });
+      });
+
+    new Setting(container)
+      .setName("展开看番侧边胶囊时自动暂停视频")
+      .setDesc(
+        "在 PotPlayer 或 MPV 播放期间展开侧边胶囊写吐槽或截画面时，自动暂停视频；收起或回车提交后自动续播（仅对本插件主动暂停的会话生效）。"
+      )
+      .addToggle((toggle) => {
+        toggle.setValue(cfg.pauseOnCapsuleExpand !== false).onChange(async (value) => {
+          cfg.pauseOnCapsuleExpand = Boolean(value);
           await this.plugin.saveSettings();
         });
       });
+
+    new Setting(container)
+      .setName("看完一集时的进度确认策略")
+      .setDesc(
+        "同时满足进度达标且真实连续观看时长达标（防快进/拖进度条误判）时触发。默认采用 4.5 秒无焦点微光确认条，不打断正片。"
+      )
+      .addDropdown((dd) => {
+        dd.addOptions({
+          glow_confirm: "侧边微光条轻确认（推荐）",
+          silent_auto: "静默自动 +1（附带撤销提示）",
+          off: "仅记录续播断点，不自动推进集数"
+        });
+        dd.setValue(cfg.completionPolicy || "glow_confirm");
+        dd.onChange(async (value) => {
+          cfg.completionPolicy = value;
+          await this.plugin.saveSettings();
+        });
+      });
+
+    if (!compact) {
+      new Setting(container)
+        .setName("触发看完判定的进度阈值")
+        .setDesc(`当前阈值：${cfg.completionThresholdPct}%（且单集真实累计观看须达到有效时长，直接拖进度条不会误判）。`)
+        .addSlider((slider) => {
+          slider
+            .setLimits(75, 95, 1)
+            .setValue(Number(cfg.completionThresholdPct) || 85)
+            .setDynamicTooltip()
+            .onChange(async (value) => {
+              cfg.completionThresholdPct = Math.round(value);
+              await this.plugin.saveSettings();
+            });
+        });
+
+      const resumeCount = Object.keys(cfg.resumePositions || {}).length;
+      const watcherSetting = new Setting(container)
+        .setName("统一后台进程感知（bm-game-watcher v2.1.0）与续播断点")
+        .setDesc(
+          `当前已保存 ${resumeCount} 处未看完的续播断点（看完该集或停在片头 15 秒内会自动清理）。看番与游戏共享同一枚极轻零显存原生程序，不会多开后台进程。`
+        );
+      if (resumeCount > 0) {
+        watcherSetting.addButton((btn) => {
+          btn.setButtonText("清空已存断点").onClick(async () => {
+            cfg.resumePositions = {};
+            await this.plugin.saveSettings();
+            new Notice("已清空全部未看完的续播断点");
+            this.display();
+          });
+        });
+      }
+    }
   }
 
   addSeasonSettings(container) {

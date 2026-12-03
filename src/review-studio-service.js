@@ -466,6 +466,23 @@ async function launchVideoAtEpisodeAndTimestamp(plugin, item, options = {}) {
   const playerInfo = detectInstalledVideoPlayers(plugin);
   const videoPath = path.normalize(matchRes.videoFile);
   const epLabel = matchRes.episode ? `第 ${String(matchRes.episode).padStart(2, "0")} 话` : "视频";
+  const registerLaunchToCompanion = (playerKindVal, ipcPathVal = "") => {
+    try {
+      const companion = require("./media-companion-core.js");
+      if (companion && typeof companion.registerRecentPlayerLaunch === "function") {
+        companion.registerRecentPlayerLaunch(plugin, {
+          item,
+          episode: matchRes.episode || episode || 1,
+          videoPath,
+          fileName: matchRes.fileName || path.basename(videoPath),
+          playerKind: playerKindVal,
+          playerLabel: playerInfo.activeLabel,
+          ipcPath: ipcPathVal,
+          startedAtMs: Date.now()
+        });
+      }
+    } catch (_) {}
+  };
 
   // 系统默认播放器或未探测到专用播放器
   if (!playerInfo.activeExePath || playerInfo.activeKind === "system") {
@@ -473,6 +490,7 @@ async function launchVideoAtEpisodeAndTimestamp(plugin, item, options = {}) {
       await navigator.clipboard.writeText(normTs).catch(() => {});
     }
     await noteUtils.openLocalPathSafely(videoPath);
+    registerLaunchToCompanion("system", "");
     if (NoticeClass) {
       new NoticeClass(
         normTs
@@ -488,15 +506,30 @@ async function launchVideoAtEpisodeAndTimestamp(plugin, item, options = {}) {
   const kind = playerInfo.activeKind;
   let cliArgs = [videoPath];
   let seekedViaCli = false;
+  let mpvIpcPath = "";
 
-  if (seconds !== null && seconds > 0) {
+  if (kind === "mpv") {
+    try {
+      const companion = require("./media-companion-core.js");
+      if (companion && typeof companion.generateMpvIpcPath === "function") {
+        mpvIpcPath = companion.generateMpvIpcPath();
+      }
+    } catch (_) {}
+    const isIinaCli = /iina(?:-cli)?$/i.test(path.basename(exePath));
+    cliArgs = [];
+    if (mpvIpcPath) {
+      cliArgs.push(isIinaCli ? `--mpv-input-ipc-server=${mpvIpcPath}` : `--input-ipc-server=${mpvIpcPath}`);
+    }
+    if (seconds !== null && seconds > 0) {
+      const hhmmss = noteUtils.formatSecondsToTimestamp(seconds, true);
+      cliArgs.push(isIinaCli ? `--mpv-start=${hhmmss}` : `--start=${hhmmss}`);
+      seekedViaCli = true;
+    }
+    cliArgs.push(videoPath);
+  } else if (seconds !== null && seconds > 0) {
     const hhmmss = noteUtils.formatSecondsToTimestamp(seconds, true);
     if (kind === "potplayer") {
       cliArgs = [videoPath, `/seek=${hhmmss}`];
-      seekedViaCli = true;
-    } else if (kind === "mpv") {
-      const isIinaCli = /iina(?:-cli)?$/i.test(path.basename(exePath));
-      cliArgs = isIinaCli ? [`--mpv-start=${hhmmss}`, videoPath] : [`--start=${hhmmss}`, videoPath];
       seekedViaCli = true;
     } else if (kind === "vlc") {
       cliArgs = [`--start-time=${Math.floor(seconds)}`, videoPath];
@@ -521,6 +554,7 @@ async function launchVideoAtEpisodeAndTimestamp(plugin, item, options = {}) {
       windowsHide: false
     });
     child.unref();
+    registerLaunchToCompanion(kind, mpvIpcPath);
 
     if (NoticeClass) {
       if (normTs && seekedViaCli) {
@@ -558,12 +592,14 @@ async function launchVideoAtEpisodeAndTimestamp(plugin, item, options = {}) {
       playerLabel: playerInfo.activeLabel,
       exePath,
       videoPath,
+      ipcPath: mpvIpcPath,
       timestamp: normTs,
       seekedViaCli
     };
   } catch (err) {
     // 异常兜底：降级调用系统默认方式打开
     await noteUtils.openLocalPathSafely(videoPath);
+    registerLaunchToCompanion("system_fallback", "");
     return { ok: true, player: "system_fallback", videoPath, timestamp: normTs, error: err.message };
   }
 }
@@ -1044,6 +1080,36 @@ function openAnimeReviewStudioModal(plugin, item, options = {}) {
       }
 
       const headerActions = header.createDiv("curator-rs-header-actions");
+      if (isDesktopNodeAvailable() && !isMobileEnv()) {
+        let capSvc = null;
+        try {
+          capSvc = require("./game-floating-capsule-service.js");
+        } catch (_) {}
+        if (capSvc && typeof capSvc.isDesktopCapsuleSupported === "function" && capSvc.isDesktopCapsuleSupported()) {
+          const sideCapsuleBtn = headerActions.createEl("button", {
+            cls: "curator-dl-btn"
+          });
+          v07Core.setBtnIconLabel(sideCapsuleBtn, "layout", "侧边胶囊伴看", 14);
+          sideCapsuleBtn.title = "关闭大弹窗并切换为桌面侧边看番手札胶囊，边看番边记台词与截图";
+          sideCapsuleBtn.onclick = () => {
+            const epNum = Math.max(1, parseInt(this.composerEpStart, 10) || Math.max(1, Number(this.item.watchedEpisodes) || 1));
+            const matchEp = findLocalEpisodeVideoFile(this.item, epNum, this.plugin);
+            this.close();
+            capSvc.activateAnimeSideCapsule(
+              this.plugin,
+              {
+                item: this.item,
+                episode: epNum,
+                videoPath: matchEp && matchEp.found ? matchEp.videoFile : "",
+                precision: "episode_only",
+                positionSec: noteUtils.parseTimestampToSeconds(this.composerTimestamp)
+              },
+              { source: "studio", expanded: true }
+            );
+          };
+        }
+      }
+
       const copyAllBtn = headerActions.createEl("button", {
         cls: "curator-dl-btn is-accent",
         text: "汇总复制全部手札"

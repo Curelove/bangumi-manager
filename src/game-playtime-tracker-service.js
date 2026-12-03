@@ -23,7 +23,7 @@ const {
   isMobileEnv
 } = require("./platform-env.js");
 
-const WATCHER_VERSION = "1.0.0-bm096";
+const WATCHER_VERSION = "2.1.0";
 const WATCHER_EXE_NAME = "bm-game-watcher.exe";
 const WATCHER_REG_KEY = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const WATCHER_REG_VALUE = "BangumiManagerGameWatcher";
@@ -656,7 +656,40 @@ namespace BangumiManagerWatcher {
     internal static class Native {
         public const uint TH32CS_SNAPPROCESS = 0x00000002;
         public const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+        public const uint WM_USER = 0x0400;
+        public const uint SMTO_ABORTIFHUNG = 0x0002;
         public static readonly IntPtr INVALID_HANDLE_VALUE = new IntPtr(-1);
+
+        public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        public static extern bool IsWindowVisible(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern int GetWindowTextW(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern int GetWindowTextLengthW(IntPtr hWnd);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern int GetClassNameW(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern IntPtr SendMessageTimeoutW(
+            IntPtr hWnd,
+            uint Msg,
+            IntPtr wParam,
+            IntPtr lParam,
+            uint fuFlags,
+            uint uTimeout,
+            out IntPtr lpdwResult
+        );
 
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
         public struct PROCESSENTRY32W {
@@ -1368,6 +1401,165 @@ namespace BangumiManagerWatcher {
             WriteStdOutUtf8(sb.ToString());
         }
 
+        private static string InferPlayerKind(string exeLower, string className) {
+            string cls = (className ?? "").ToLowerInvariant();
+            if (cls.Contains("potplayer") || exeLower.Contains("potplayer")) return "potplayer";
+            if (exeLower.Contains("mpv")) return "mpv";
+            if (exeLower.Contains("mpc-hc") || exeLower.Contains("mpc-be") || exeLower.Contains("mplayerc")) return "mpc";
+            if (exeLower.Contains("vlc")) return "vlc";
+            if (exeLower.Contains("dandanplay")) return "dandanplay";
+            return "custom";
+        }
+
+        private static void RunOneshotPlayers(string[] args) {
+            var playerExes = new HashSet<string>(StringComparer.Ordinal) {
+                "potplayermini64.exe", "potplayer64.exe", "potplayermini.exe", "potplayer.exe",
+                "mpv.exe",
+                "mpc-hc64.exe", "mpc-hc.exe", "mpc-be64.exe", "mpc-be.exe",
+                "vlc.exe",
+                "dandanplay.exe"
+            };
+            if (args != null) {
+                for (int i = 1; i < args.Length; i++) {
+                    string a = (args[i] ?? "").Trim();
+                    if (string.Equals(a, "--extra-exe", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) {
+                        string extraRaw = (args[++i] ?? "").Trim();
+                        string[] parts = extraRaw.Split(new char[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries);
+                        foreach (string rawPart in parts) {
+                            string ex = rawPart.Trim().ToLowerInvariant();
+                            if (!string.IsNullOrEmpty(ex)) {
+                                if (!ex.EndsWith(".exe")) ex = ex + ".exe";
+                                playerExes.Add(ex);
+                            }
+                        }
+                    }
+                }
+            }
+
+            var procs = TakeProcessSnapshot(null, true);
+            var procByPid = new Dictionary<uint, ProcSample>();
+            foreach (var p in procs) {
+                procByPid[p.Pid] = p;
+            }
+
+            uint myPid = (uint)Process.GetCurrentProcess().Id;
+            var results = new List<string>();
+            var clsBuf = new StringBuilder(256);
+
+            Native.EnumWindows(delegate (IntPtr hWnd, IntPtr lParam) {
+                if (!Native.IsWindowVisible(hWnd)) return true;
+                uint pid = 0;
+                Native.GetWindowThreadProcessId(hWnd, out pid);
+                if (pid == 0 || pid == myPid) return true;
+
+                ProcSample proc;
+                if (!procByPid.TryGetValue(pid, out proc) || proc == null) return true;
+                if (proc.NameLower == "bm-game-watcher.exe") return true;
+
+                clsBuf.Length = 0;
+                int clsLen = Native.GetClassNameW(hWnd, clsBuf, clsBuf.Capacity);
+                string className = clsLen > 0 ? clsBuf.ToString(0, clsLen) : "";
+                bool isPotClass = className.IndexOf("PotPlayer", StringComparison.OrdinalIgnoreCase) >= 0;
+
+                if (!playerExes.Contains(proc.NameLower) && !isPotClass) return true;
+
+                int tLen = Native.GetWindowTextLengthW(hWnd);
+                string title = "";
+                if (tLen > 0) {
+                    var tBuf = new StringBuilder(Math.Min(tLen + 2, 2048));
+                    int got = Native.GetWindowTextW(hWnd, tBuf, tBuf.Capacity);
+                    if (got > 0) title = tBuf.ToString(0, got).Trim();
+                }
+
+                bool isPot = isPotClass || proc.NameLower.IndexOf("potplayer", StringComparison.OrdinalIgnoreCase) >= 0;
+                if (!isPot && string.IsNullOrEmpty(title)) return true;
+
+                string kind = InferPlayerKind(proc.NameLower, className);
+                string precision = "window_title";
+                long posMs = 0;
+                long durMs = 0;
+                string playState = "unknown";
+
+                if (isPot) {
+                    IntPtr posRes, durRes, stRes;
+                    IntPtr okPos = Native.SendMessageTimeoutW(hWnd, Native.WM_USER, new IntPtr(0x5004), IntPtr.Zero, Native.SMTO_ABORTIFHUNG, 120, out posRes);
+                    IntPtr okDur = Native.SendMessageTimeoutW(hWnd, Native.WM_USER, new IntPtr(0x5002), IntPtr.Zero, Native.SMTO_ABORTIFHUNG, 120, out durRes);
+                    IntPtr okSt = Native.SendMessageTimeoutW(hWnd, Native.WM_USER, new IntPtr(0x5006), IntPtr.Zero, Native.SMTO_ABORTIFHUNG, 120, out stRes);
+                    if (okPos != IntPtr.Zero || okDur != IntPtr.Zero || okSt != IntPtr.Zero) {
+                        posMs = okPos != IntPtr.Zero ? Math.Max(0L, posRes.ToInt64()) : 0L;
+                        durMs = okDur != IntPtr.Zero ? Math.Max(0L, durRes.ToInt64()) : 0L;
+                        long stCode = okSt != IntPtr.Zero ? stRes.ToInt64() : -1L;
+                        if (stCode == 2L) playState = "playing";
+                        else if (stCode == 1L) playState = "paused";
+                        else playState = "stopped";
+                        precision = "exact_ms";
+                    }
+                    if (string.IsNullOrEmpty(title) && durMs <= 0) return true;
+                }
+
+                var itemSb = new StringBuilder(256);
+                itemSb.Append("{\"hwnd\":").Append(hWnd.ToInt64());
+                itemSb.Append(",\"pid\":").Append(pid);
+                itemSb.Append(",\"exe\":").Append(MiniJson.Esc(proc.NameLower));
+                itemSb.Append(",\"path\":").Append(MiniJson.Esc(proc.FullPathLower ?? ""));
+                itemSb.Append(",\"className\":").Append(MiniJson.Esc(className));
+                itemSb.Append(",\"title\":").Append(MiniJson.Esc(title));
+                itemSb.Append(",\"playerKind\":").Append(MiniJson.Esc(kind));
+                itemSb.Append(",\"precision\":").Append(MiniJson.Esc(precision));
+                itemSb.Append(",\"positionMs\":").Append(posMs);
+                itemSb.Append(",\"durationMs\":").Append(durMs);
+                itemSb.Append(",\"playState\":").Append(MiniJson.Esc(playState));
+                itemSb.Append('}');
+                results.Add(itemSb.ToString());
+                return true;
+            }, IntPtr.Zero);
+
+            var outSb = new StringBuilder(Math.Max(64, results.Count * 220));
+            outSb.Append('[');
+            for (int i = 0; i < results.Count; i++) {
+                if (i > 0) outSb.Append(',');
+                outSb.Append(results[i]);
+            }
+            outSb.Append(']');
+            WriteStdOutUtf8(outSb.ToString());
+        }
+
+        private static int RunPotPlayerCommand(string[] args) {
+            if (args == null || args.Length < 3) {
+                WriteStdOutUtf8("{\"ok\":false,\"error\":\"missing_args\"}");
+                return 1;
+            }
+            long hwndVal;
+            if (!long.TryParse(args[1].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out hwndVal) || hwndVal <= 0) {
+                WriteStdOutUtf8("{\"ok\":false,\"error\":\"invalid_hwnd\"}");
+                return 1;
+            }
+            IntPtr hWnd = new IntPtr(hwndVal);
+            string action = (args[2] ?? "").Trim().ToLowerInvariant();
+            IntPtr res = IntPtr.Zero;
+            IntPtr sent = IntPtr.Zero;
+
+            if (action == "pause") {
+                sent = Native.SendMessageTimeoutW(hWnd, Native.WM_USER, new IntPtr(0x5007), new IntPtr(1), Native.SMTO_ABORTIFHUNG, 200, out res);
+            } else if (action == "play") {
+                sent = Native.SendMessageTimeoutW(hWnd, Native.WM_USER, new IntPtr(0x5007), new IntPtr(2), Native.SMTO_ABORTIFHUNG, 200, out res);
+            } else if (action == "seek") {
+                long msVal = 0;
+                if (args.Length >= 4) {
+                    long.TryParse(args[3].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out msVal);
+                }
+                if (msVal < 0) msVal = 0;
+                sent = Native.SendMessageTimeoutW(hWnd, Native.WM_USER, new IntPtr(0x5005), new IntPtr(msVal), Native.SMTO_ABORTIFHUNG, 200, out res);
+            } else {
+                WriteStdOutUtf8("{\"ok\":false,\"error\":\"unknown_action\"}");
+                return 1;
+            }
+
+            bool ok = sent != IntPtr.Zero;
+            WriteStdOutUtf8(ok ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"send_failed\"}");
+            return ok ? 0 : 1;
+        }
+
         private static void SignalNamedEvent(string eventName) {
             try {
                 using (var ev = EventWaitHandle.OpenExisting(eventName)) {
@@ -1383,6 +1575,13 @@ namespace BangumiManagerWatcher {
                 if (cmd == "--oneshot-snapshot") {
                     RunOneshotSnapshot();
                     return 0;
+                }
+                if (cmd == "--oneshot-players") {
+                    RunOneshotPlayers(args);
+                    return 0;
+                }
+                if (cmd == "--potplayer-cmd") {
+                    return RunPotPlayerCommand(args);
                 }
                 if (cmd == "--signal-stop") {
                     SignalNamedEvent(StopEventName);
@@ -2989,6 +3188,237 @@ function stopPlaytimeTrackerService(plugin) {
   rt.internalLaunchMeta.clear();
 }
 
+/* ==================== 统一媒体播放器探测与 PotPlayer Win32 控制（v2.1.0 共享原生守卫） ==================== */
+
+const DEFAULT_VIDEO_PLAYER_EXE_SET = new Set([
+  "potplayermini64.exe",
+  "potplayer64.exe",
+  "potplayermini.exe",
+  "potplayer.exe",
+  "mpv.exe",
+  "mpc-hc64.exe",
+  "mpc-hc.exe",
+  "mpc-be64.exe",
+  "mpc-be.exe",
+  "vlc.exe",
+  "dandanplay.exe"
+]);
+
+let _inflightPlayerCompilePromise = null;
+
+async function ensureWatcherReadyForPlayerQuery(plugin, autoCompile = true) {
+  if (!isWindowsDesktop()) return "";
+  const paths = getVaultLedgerPaths(plugin);
+  const fsMod = tryRequireNode("fs");
+  if (!paths || !fsMod) return "";
+
+  const installedVer = fsMod.existsSync(paths.versionPath)
+    ? String(fsMod.readFileSync(paths.versionPath, "utf8") || "").trim()
+    : "";
+  if (fsMod.existsSync(paths.exePath) && installedVer === WATCHER_VERSION) {
+    return paths.exePath;
+  }
+  if (!autoCompile) {
+    return fsMod.existsSync(paths.exePath) ? paths.exePath : "";
+  }
+  if (!findDotNetCscPath(fsMod)) return "";
+
+  if (!_inflightPlayerCompilePromise) {
+    _inflightPlayerCompilePromise = ensureWatcherCompiled(plugin, false)
+      .then((res) => (res && res.ok ? res.exePath : ""))
+      .catch(() => "")
+      .finally(() => {
+        _inflightPlayerCompilePromise = null;
+      });
+  }
+  return await _inflightPlayerCompilePromise;
+}
+
+function fallbackQueryVideoPlayersLight(extraExes = []) {
+  return new Promise((resolve) => {
+    const cp = tryRequireNode("child_process");
+    if (!cp || typeof cp.execFile !== "function") {
+      resolve([]);
+      return;
+    }
+    const targetSet = new Set(DEFAULT_VIDEO_PLAYER_EXE_SET);
+    for (const ex of extraExes) {
+      const clean = String(ex || "").trim().toLowerCase();
+      if (clean) targetSet.add(clean.endsWith(".exe") ? clean : `${clean}.exe`);
+    }
+
+    if (typeof process !== "undefined" && process.platform === "win32") {
+      cp.execFile(
+        "tasklist.exe",
+        ["/V", "/FO", "CSV", "/NH"],
+        { encoding: "utf8", windowsHide: true, timeout: 2500, maxBuffer: 2 * 1024 * 1024 },
+        (err, stdout) => {
+          if (err || !stdout) {
+            resolve([]);
+            return;
+          }
+          const out = [];
+          for (const rawLine of stdout.split(/\r?\n/)) {
+            if (!rawLine || rawLine[0] !== '"') continue;
+            const cols = rawLine.slice(1, -1).split('","');
+            if (cols.length < 9) continue;
+            const exe = String(cols[0] || "").trim().toLowerCase();
+            if (!targetSet.has(exe)) continue;
+            const pid = parseInt(cols[1], 10) || 0;
+            const title = String(cols[cols.length - 1] || "").trim();
+            if (!title || /^(?:N\/A|暂缺)$/i.test(title)) continue;
+            const kind = exe.includes("potplayer")
+              ? "potplayer"
+              : exe.includes("mpv")
+              ? "mpv"
+              : exe.includes("mpc")
+              ? "mpc"
+              : exe.includes("vlc")
+              ? "vlc"
+              : exe.includes("dandanplay")
+              ? "dandanplay"
+              : "custom";
+            out.push({
+              hwnd: 0,
+              pid,
+              exe,
+              path: "",
+              className: "",
+              title,
+              playerKind: kind,
+              precision: "window_title",
+              positionMs: 0,
+              durationMs: 0,
+              playState: "unknown"
+            });
+          }
+          resolve(out);
+        }
+      );
+      return;
+    }
+
+    // macOS / Linux lightweight process check (titles unavailable without platform accessibility perms)
+    cp.execFile("ps", ["-A", "-o", "pid=,comm="], { encoding: "utf8", timeout: 2000 }, (err, stdout) => {
+      if (err || !stdout) {
+        resolve([]);
+        return;
+      }
+      const pathMod = tryRequireNode("path");
+      const out = [];
+      for (const line of stdout.split(/\r?\n/)) {
+        const m = line.trim().match(/^(\d+)\s+(.+)$/);
+        if (!m) continue;
+        const base = (pathMod ? pathMod.basename(m[2].trim()) : m[2].trim()).toLowerCase();
+        if (base === "mpv" || base === "iina" || base === "vlc" || base.includes("dandanplay")) {
+          out.push({
+            hwnd: 0,
+            pid: Number(m[1]) || 0,
+            exe: base,
+            path: "",
+            className: "",
+            title: "",
+            playerKind: base === "iina" || base === "mpv" ? "mpv" : base === "vlc" ? "vlc" : "dandanplay",
+            precision: "window_title",
+            positionMs: 0,
+            durationMs: 0,
+            playState: "unknown"
+          });
+        }
+      }
+      resolve(out);
+    });
+  });
+}
+
+async function queryActiveVideoPlayersNative(plugin, opts = {}) {
+  if (!isDesktopNodeAvailable() || isMobileEnv()) return [];
+  const cp = tryRequireNode("child_process");
+  if (!cp || typeof cp.execFile !== "function") return [];
+
+  const extraList = [];
+  if (opts && opts.extraExe) {
+    const arr = Array.isArray(opts.extraExe) ? opts.extraExe : [opts.extraExe];
+    for (const item of arr) {
+      const clean = String(item || "").trim();
+      if (clean) extraList.push(clean);
+    }
+  }
+
+  if (isWindowsDesktop()) {
+    const exePath = await ensureWatcherReadyForPlayerQuery(plugin, opts.autoCompile !== false);
+    if (exePath) {
+      const cliArgs = ["--oneshot-players"];
+      for (const ex of extraList) {
+        cliArgs.push("--extra-exe", ex);
+      }
+      const nativeRes = await new Promise((resolve) => {
+        cp.execFile(
+          exePath,
+          cliArgs,
+          { encoding: "utf8", windowsHide: true, timeout: Number(opts.timeoutMs) || 2600, maxBuffer: 2 * 1024 * 1024 },
+          (err, stdout) => {
+            if (!err && stdout) {
+              try {
+                const parsed = JSON.parse(stdout.trim());
+                if (Array.isArray(parsed)) {
+                  resolve({ ok: true, items: parsed });
+                  return;
+                }
+              } catch (_) {}
+            }
+            resolve({ ok: false, items: [] });
+          }
+        );
+      });
+      if (nativeRes.ok) {
+        return nativeRes.items;
+      }
+    }
+  }
+
+  return await fallbackQueryVideoPlayersLight(extraList);
+}
+
+async function sendPotPlayerWindowCommand(plugin, hwnd, action, ms = 0) {
+  if (!isWindowsDesktop()) return { ok: false, unsupported: true };
+  const hwndNum = Number(hwnd);
+  const act = String(action || "").trim().toLowerCase();
+  if (!Number.isFinite(hwndNum) || hwndNum <= 0 || !["pause", "play", "seek"].includes(act)) {
+    return { ok: false, error: "invalid_params" };
+  }
+  const cp = tryRequireNode("child_process");
+  if (!cp || typeof cp.execFile !== "function") return { ok: false, unsupported: true };
+
+  const exePath = await ensureWatcherReadyForPlayerQuery(plugin, true);
+  if (!exePath) return { ok: false, unsupported: true };
+
+  const args = ["--potplayer-cmd", String(Math.round(hwndNum)), act];
+  if (act === "seek") {
+    args.push(String(Math.max(0, Math.round(Number(ms) || 0))));
+  }
+
+  return await new Promise((resolve) => {
+    cp.execFile(
+      exePath,
+      args,
+      { encoding: "utf8", windowsHide: true, timeout: 1800 },
+      (err, stdout) => {
+        if (stdout) {
+          try {
+            const parsed = JSON.parse(stdout.trim());
+            if (parsed && typeof parsed === "object") {
+              resolve(parsed);
+              return;
+            }
+          } catch (_) {}
+        }
+        resolve({ ok: !err });
+      }
+    );
+  });
+}
+
 async function uninstallBackgroundWatcherCompletely(plugin) {
   const cfg = ensurePlaytimeTrackerSettings(plugin);
   cfg.backgroundWatcherEnabled = false;
@@ -3035,5 +3465,7 @@ module.exports = {
   syncFromBackgroundLedger,
   startPlaytimeTrackerService,
   refreshPlaytimeTrackerLifecycle,
-  stopPlaytimeTrackerService
+  stopPlaytimeTrackerService,
+  queryActiveVideoPlayersNative,
+  sendPotPlayerWindowCommand
 };

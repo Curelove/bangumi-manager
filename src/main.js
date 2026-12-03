@@ -114,6 +114,13 @@ function getGameCapsuleService() {
   }
   return _cachedGameCapsuleService;
 }
+let _cachedMediaCompanionCore = null;
+function getMediaCompanionCore() {
+  if (!_cachedMediaCompanionCore) {
+    _cachedMediaCompanionCore = require("./media-companion-core.js");
+  }
+  return _cachedMediaCompanionCore;
+}
 let _cachedGamePlaytimeTrackerService = null;
 function getGamePlaytimeTrackerService() {
   if (isMobileEnv()) return null;
@@ -361,7 +368,20 @@ var DEFAULT_SETTINGS = {
   settingsBriefDescMobile: true,
   settingsBriefDescDesktop: false,
   animeActivityLog: [],
-  ffmpegCustomPath: ""
+  ffmpegCustomPath: "",
+  animeCompanion: {
+    enabled: true,
+    autoDetectExternalPlayer: true,
+    completionPolicy: "glow_confirm",
+    completionThresholdPct: 85,
+    pauseOnCapsuleExpand: true,
+    resumePositions: {}
+  },
+  bgmCalendarCache: {
+    updatedAt: 0,
+    days: []
+  },
+  broadcastWeekdayOverrides: {}
 };
 
 var DEFAULT_PRESET_QUERY_SECTION = {
@@ -1571,6 +1591,10 @@ var BangumiManagerPlugin = class extends Plugin {
           );
         }
       }
+      const companionSvc = getMediaCompanionCore();
+      if (companionSvc && typeof companionSvc.refreshAnimeCompanionLifecycle === "function") {
+        companionSvc.refreshAnimeCompanionLifecycle(this);
+      }
     } else {
       this._biliLiveUnloaded = false;
     }
@@ -1579,6 +1603,9 @@ var BangumiManagerPlugin = class extends Plugin {
     this.unloaded = true;
     this._biliLiveUnloaded = true;
     bilibiliLiveService.stopBilibiliLiveMonitor(this);
+    if (_cachedMediaCompanionCore) {
+      _cachedMediaCompanionCore.stopAnimeCompanionService(this);
+    }
     if (_cachedGamePlaytimeTrackerService) {
       _cachedGamePlaytimeTrackerService.stopPlaytimeTrackerService(this);
     }
@@ -7137,6 +7164,12 @@ if (this.settings.seasonViewMode === "current") {
 
       if (updates.watchedEpisodes !== undefined) {
         item.watchedEpisodes = updates.watchedEpisodes;
+        try {
+          const companionSvc = getMediaCompanionCore();
+          if (companionSvc && typeof companionSvc.clearCompletedResumePositions === "function") {
+            companionSvc.clearCompletedResumePositions(this, item, Number(updates.watchedEpisodes) || 0);
+          }
+        } catch (_) {}
         animeActivityService.recordAnimeActivity(this, {
           type: "episode",
           animeName: item.name,
