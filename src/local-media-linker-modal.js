@@ -195,6 +195,70 @@ const LOCAL_MEDIA_LINKER_CSS = String.raw`
   font-size:12.5px;
   min-width:0;
 }
+.bm-linker-shell .bm-lk-select{
+  appearance:none;
+  -webkit-appearance:none;
+  width:auto;
+  padding:0 26px 0 10px;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23888' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat:no-repeat;
+  background-position:right 8px center;
+  background-size:12px 12px;
+  cursor:pointer;
+}
+.bm-linker-shell .bm-lk-pop-trigger{
+  display:inline-flex !important;
+  align-items:center;
+  justify-content:center;
+  gap:5px;
+  height:30px !important;
+  min-height:30px !important;
+  width:auto !important;
+  min-width:0 !important;
+  flex:0 0 auto;
+  padding:0 9px 0 11px !important;
+  border-radius:8px !important;
+  border:1px solid var(--bm7-line, var(--background-modifier-border)) !important;
+  background:var(--bm7-surface, var(--background-primary)) !important;
+  color:var(--bm7-ink, var(--text-normal)) !important;
+  font-size:12.5px !important;
+  font-weight:550;
+  line-height:1 !important;
+  white-space:nowrap !important;
+  cursor:pointer;
+  box-shadow:none !important;
+  transition:border-color .15s ease, background .15s ease, color .15s ease;
+}
+.bm-linker-shell .bm-lk-pop-trigger:hover{
+  border-color:color-mix(in srgb, var(--bm7-accent, var(--interactive-accent)) 45%, var(--bm7-line)) !important;
+  background:var(--bm7-surface-2, var(--background-secondary)) !important;
+}
+.bm-linker-shell .bm-lk-pop-trigger.is-active{
+  border-color:color-mix(in srgb, var(--bm7-accent, var(--interactive-accent)) 52%, var(--bm7-line)) !important;
+  color:var(--bm7-accent, var(--interactive-accent)) !important;
+  background:color-mix(in srgb, var(--bm7-accent, var(--interactive-accent)) 7%, var(--bm7-surface, var(--background-primary))) !important;
+}
+.bm-linker-shell .bm-lk-pop-trigger .bm-lk-pop-chev{
+  opacity:.72;
+  flex:0 0 auto;
+}
+.bm-linker-shell .bm-lk-pop-trigger.is-sm{
+  height:28px !important;
+  min-height:28px !important;
+  font-size:12px !important;
+  padding:0 8px 0 10px !important;
+}
+.bm-lk-pop-menu-item{
+  width:100% !important;
+  display:flex !important;
+  align-items:center !important;
+  justify-content:space-between !important;
+  text-align:left !important;
+  gap:10px !important;
+}
+.bm-lk-pop-menu-item > span{
+  text-align:left;
+}
 .bm-linker-shell .bm-lk-input:focus,
 .bm-linker-shell .bm-lk-select:focus{
   outline:none;
@@ -690,7 +754,7 @@ const LOCAL_MEDIA_LINKER_CSS = String.raw`
 .bm-lk-anime-search-row .bm-lk-select{
   flex:0 0 auto;
   width:auto;
-  min-width:96px;
+  min-width:0;
   white-space:nowrap;
 }
 .bm-lk-anime-filter-row{
@@ -698,7 +762,7 @@ const LOCAL_MEDIA_LINKER_CSS = String.raw`
   align-items:center;
   justify-content:space-between;
   flex-wrap:wrap;
-  gap:6px;
+  gap:6px 8px;
   min-width:0;
 }
 .bm-lk-drop-helper{
@@ -1389,13 +1453,22 @@ const LOCAL_MEDIA_LINKER_CSS = String.raw`
   flex-wrap:wrap;
 }
 .bm-lk-batch-select{
+  appearance:none;
+  -webkit-appearance:none;
   height:30px;
-  padding:0 9px;
+  width:auto;
+  min-width:0;
+  padding:0 24px 0 10px;
   border-radius:8px;
   border:1px solid var(--bm7-line, var(--background-modifier-border));
   background:var(--bm7-surface, var(--background-primary));
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23888' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat:no-repeat;
+  background-position:right 7px center;
+  background-size:11px 11px;
   color:var(--bm7-ink, var(--text-normal));
   font-size:12px;
+  cursor:pointer;
 }
 .bm-lk-batch-progress-box{
   display:flex;
@@ -1682,6 +1755,188 @@ function splitBreadcrumbSegments(rawDir) {
   return segs;
 }
 
+const LINKER_WATCH_FILTER_OPTIONS = [
+  { v: "all", t: "全部进度" },
+  { v: "在看", t: "在看" },
+  { v: "想看", t: "想看" },
+  { v: "已看", t: "已看" },
+  { v: "搁置", t: "搁置" },
+  { v: "抛弃", t: "抛弃" }
+];
+
+const LINKER_SORT_OPTIONS = [
+  { v: "default", t: "默认顺序", short: "默认" },
+  { v: "season_desc", t: "放送时间（新 → 旧）", short: "新番优先" },
+  { v: "season_asc", t: "放送时间（旧 → 新）", short: "老番优先" },
+  { v: "name_asc", t: "标题名称（A → Z）", short: "名称 A-Z" },
+  { v: "name_desc", t: "标题名称（Z → A）", short: "名称 Z-A" },
+  { v: "local_unwatched_desc", t: "本地待看集数（多 → 少）", short: "待看最多" },
+  { v: "local_count_desc", t: "本地视频集数（多 → 少）", short: "集数最多" },
+  { v: "watched_desc", t: "观看进度（高 → 低）", short: "进度最高" },
+  { v: "score_desc", t: "个人评分（高 → 低）", short: "评分最高" }
+];
+
+function parseSeasonSortRank(item) {
+  const yearMatch = String(item?.year || "").match(/(\d{4})/);
+  const yearNum = yearMatch ? Number(yearMatch[1]) : 0;
+  if (!Number.isFinite(yearNum) || yearNum <= 0) return 0;
+  const s = String(item?.season || "");
+  let monthNum = 0;
+  const mNum = s.match(/(1[0-2]|0?[1-9])\s*月/);
+  if (mNum) monthNum = Number(mNum[1]);
+  else if (/秋/.test(s)) monthNum = 10;
+  else if (/夏/.test(s)) monthNum = 7;
+  else if (/春/.test(s)) monthNum = 4;
+  else if (/冬/.test(s)) monthNum = 1;
+  return yearNum * 100 + monthNum;
+}
+
+function getNumericPersonalScore(item) {
+  const raw = item?.personalScore ?? item?.score;
+  if (raw === null || raw === undefined || raw === "" || raw === "未评分") return -1;
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? n : -1;
+}
+
+function getWatchedProgressRank(item) {
+  const watched = Math.max(0, Number(item?.watchedEpisodes) || 0);
+  const total = Math.max(0, Number(item?.totalEpisodes) || 0);
+  const ratio = total > 0 ? Math.min(1, watched / total) : watched > 0 ? 0.5 : 0;
+  return { ratio, watched };
+}
+
+function isResolvedLinkedValid(res) {
+  return Boolean(
+    res?.hasAnyBinding &&
+      (res.fileCount > 0 || res.extraFiles?.length > 0 || res.folders?.some((f) => f.status === "ok"))
+  );
+}
+
+/**
+ * 纯函数：按进度、搜索词、关联分组与排序模式无冲突组合筛选与排序（所有组合严格确定性、不篡改入参数组）
+ */
+function filterAndSortLinkerAnimeItems(allItems, resolveMap, opts = {}) {
+  const list = Array.isArray(allItems) ? allItems : [];
+  const map = resolveMap instanceof Map ? resolveMap : new Map();
+  const linkFilter = String(opts.linkFilter || "all");
+  const watchFilter = String(opts.watchFilter || "all");
+  const sortMode = String(opts.sortMode || "default");
+  const focusKey = String(opts.focusKey || "");
+  const q = normalizeUnicodeNfc(String(opts.search || "").trim()).toLowerCase();
+
+  const matchesWatchAndQuery = (it) => {
+    if (!it) return false;
+    if (watchFilter !== "all") {
+      const st = String(it.state || "").trim();
+      if (watchFilter === "抛弃") {
+        if (st !== "抛弃" && st !== "已弃") return false;
+      } else if (st !== watchFilter) {
+        return false;
+      }
+    }
+    if (q) {
+      const hay = normalizeUnicodeNfc(`${it.name || ""} ${it.japaneseName || ""} ${it.year || ""} ${it.season || ""}`).toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  };
+
+  const counts = { all: 0, unlinked: 0, linked: 0, attention: 0 };
+  const decorated = [];
+  for (let idx = 0; idx < list.length; idx++) {
+    const it = list[idx];
+    if (!matchesWatchAndQuery(it)) continue;
+    const key = indexSvc.getAnimeBindingKey(it);
+    const res = map.get(key) || null;
+    const hasValid = isResolvedLinkedValid(res);
+    counts.all += 1;
+    if (hasValid) counts.linked += 1;
+    else counts.unlinked += 1;
+    if (res?.hasAttentionNeeded) counts.attention += 1;
+
+    if (linkFilter === "linked" && !hasValid) continue;
+    if (linkFilter === "unlinked" && hasValid) continue;
+    if (linkFilter === "attention" && !res?.hasAttentionNeeded) continue;
+    decorated.push({ item: it, key, res, origIdx: idx });
+  }
+
+  const cmpNameAsc = (a, b) => {
+    const an = String(a.item?.name || "");
+    const bn = String(b.item?.name || "");
+    const d = an.localeCompare(bn, "zh-CN", { numeric: true, sensitivity: "base" });
+    if (d !== 0) return d;
+    return a.key.localeCompare(b.key);
+  };
+
+  decorated.sort((a, b) => {
+    if (sortMode === "default") {
+      if (focusKey) {
+        const af = a.key === focusKey ? 1 : 0;
+        const bf = b.key === focusKey ? 1 : 0;
+        if (af !== bf) return bf - af;
+      }
+      return a.origIdx - b.origIdx;
+    }
+    if (sortMode === "season_desc") {
+      const ar = parseSeasonSortRank(a.item);
+      const br = parseSeasonSortRank(b.item);
+      if (ar !== br) return br - ar;
+      return cmpNameAsc(a, b);
+    }
+    if (sortMode === "season_asc") {
+      const ar = parseSeasonSortRank(a.item);
+      const br = parseSeasonSortRank(b.item);
+      if (ar === 0 && br > 0) return 1;
+      if (br === 0 && ar > 0) return -1;
+      if (ar !== br) return ar - br;
+      return cmpNameAsc(a, b);
+    }
+    if (sortMode === "name_asc") {
+      return cmpNameAsc(a, b);
+    }
+    if (sortMode === "name_desc") {
+      return cmpNameAsc(b, a);
+    }
+    if (sortMode === "local_unwatched_desc") {
+      const an = Number(a.res?.newCount) || 0;
+      const bn = Number(b.res?.newCount) || 0;
+      if (an !== bn) return bn - an;
+      const af = Number(a.res?.fileCount) || 0;
+      const bf = Number(b.res?.fileCount) || 0;
+      if (af !== bf) return bf - af;
+      return cmpNameAsc(a, b);
+    }
+    if (sortMode === "local_count_desc") {
+      const af = Number(a.res?.fileCount) || 0;
+      const bf = Number(b.res?.fileCount) || 0;
+      if (af !== bf) return bf - af;
+      const al = isResolvedLinkedValid(a.res) ? 1 : 0;
+      const bl = isResolvedLinkedValid(b.res) ? 1 : 0;
+      if (al !== bl) return bl - al;
+      return cmpNameAsc(a, b);
+    }
+    if (sortMode === "watched_desc") {
+      const ap = getWatchedProgressRank(a.item);
+      const bp = getWatchedProgressRank(b.item);
+      if (Math.abs(ap.ratio - bp.ratio) > 1e-6) return bp.ratio - ap.ratio;
+      if (ap.watched !== bp.watched) return bp.watched - ap.watched;
+      return cmpNameAsc(a, b);
+    }
+    if (sortMode === "score_desc") {
+      const as = getNumericPersonalScore(a.item);
+      const bs = getNumericPersonalScore(b.item);
+      if (as !== bs) return bs - as;
+      return cmpNameAsc(a, b);
+    }
+    return a.origIdx - b.origIdx;
+  });
+
+  return {
+    items: decorated.map((d) => d.item),
+    counts
+  };
+}
+
 function createLinkerModalClass() {
   const ModalClass = globalThis.__BangumiManagerModal || obsidianMod?.Modal;
   const NoticeClass = globalThis.__BangumiManagerNotice || obsidianMod?.Notice;
@@ -1739,7 +1994,9 @@ function createLinkerModalClass() {
       this.animeSearch = "";
       this.animeLinkFilter = "all"; // all | unlinked | linked | attention
       this.animeWatchFilter = "all";
+      this.animeSortMode = "default";
       this.animeChunkLimit = 28;
+      this.animeSegHost = null;
       this.rightPaneMode = "list"; // list | attention
       this.theater = null;
       this.headerDemoBtnEl = null;
@@ -3462,6 +3719,7 @@ function createLinkerModalClass() {
             this.rightPaneMode = "list";
             this.animeLinkFilter = "all";
             this.animeWatchFilter = "all";
+            this.animeSortMode = "default";
             this.focusKey = key;
             this.expandedAnimeKeys.add(key);
             this.syncWarnPillActiveState();
@@ -3521,7 +3779,7 @@ function createLinkerModalClass() {
       const summary = cachedSummary || this.computeSummaryStats();
       const resolveMap = summary.resolveMap;
 
-      // 顶部搜索与筛选栏（搜索与状态同排 + 分段筛选独占一行，零孤立下拉）
+      // 顶部搜索与筛选栏（内容贴合气泡按钮 + 分段筛选与多维排序同排，零多余留白）
       const toolbar = this.rightColEl.createDiv("bm-lk-anime-toolbar");
       const searchRow = toolbar.createDiv("bm-lk-anime-search-row");
       const searchInput = searchRow.createEl("input", {
@@ -3536,53 +3794,136 @@ function createLinkerModalClass() {
         this.renderAnimeListOnly(resolveMap);
       };
 
-      const stateSel = searchRow.createEl("select", { cls: "bm-lk-select" });
-      for (const stOpt of [
-        { v: "all", t: "全部进度" },
-        { v: "在看", t: "在看" },
-        { v: "想看", t: "想看" },
-        { v: "已看", t: "已看" },
-        { v: "抛弃", t: "搁置" }
-      ]) {
-        const opt = stateSel.createEl("option", { value: stOpt.v, text: stOpt.t });
-        if (this.animeWatchFilter === stOpt.v) opt.selected = true;
-      }
-      stateSel.onchange = () => {
-        this.animeWatchFilter = stateSel.value;
-        this.animeChunkLimit = 28;
-        this.renderAnimeListOnly(resolveMap);
+      const activeWatchObj =
+        LINKER_WATCH_FILTER_OPTIONS.find((o) => o.v === this.animeWatchFilter) || LINKER_WATCH_FILTER_OPTIONS[0];
+      const statePopBtn = searchRow.createEl("button", {
+        cls: `bm-lk-pop-trigger ${this.animeWatchFilter !== "all" ? "is-active" : ""}`.trim(),
+        attr: { type: "button", title: "按观看进度筛选动画列表" }
+      });
+      statePopBtn.dataset.linkerControl = "watch-filter";
+      const statePopLabel = statePopBtn.createSpan({ text: activeWatchObj.t });
+      statePopBtn.appendChild(v07Core.icon("chevronDown", 12, "bm-lk-pop-chev"));
+      statePopBtn.onclick = (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        v07Core.popover(
+          statePopBtn,
+          (box, close) => {
+            for (const stOpt of LINKER_WATCH_FILTER_OPTIONS) {
+              const itemBtn = box.createEl("button", {
+                cls: `bm7-menu-item bm-lk-pop-menu-item ${this.animeWatchFilter === stOpt.v ? "is-active" : ""}`.trim(),
+                attr: { type: "button" }
+              });
+              itemBtn.createSpan({ text: stOpt.t });
+              if (this.animeWatchFilter === stOpt.v) {
+                itemBtn.appendChild(v07Core.icon("check", 13));
+              }
+              itemBtn.onclick = (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                close();
+                if (this.animeWatchFilter === stOpt.v) return;
+                this.animeWatchFilter = stOpt.v;
+                this.animeChunkLimit = 28;
+                statePopLabel.textContent = stOpt.t;
+                statePopBtn.classList.toggle("is-active", stOpt.v !== "all");
+                this.renderAnimeListOnly(resolveMap);
+              };
+            }
+          },
+          { width: 146, alignRight: true, title: "按进度筛选" }
+        );
       };
 
-      const counts = { all: 0, unlinked: 0, linked: 0, attention: 0 };
-      for (const it of this.allItems) {
-        const res = resolveMap.get(indexSvc.getAnimeBindingKey(it));
-        counts.all += 1;
-        const hasValid = Boolean(res?.hasAnyBinding && (res.fileCount > 0 || res.extraFiles?.length > 0 || res.folders?.some((f) => f.status === "ok")));
-        if (hasValid) counts.linked += 1;
-        else counts.unlinked += 1;
-        if (res?.hasAttentionNeeded) counts.attention += 1;
-      }
+      const initialComputed = filterAndSortLinkerAnimeItems(this.allItems, resolveMap, {
+        linkFilter: this.animeLinkFilter,
+        watchFilter: this.animeWatchFilter,
+        sortMode: this.animeSortMode,
+        search: this.animeSearch,
+        focusKey: this.focusKey
+      });
 
       const filterBar = toolbar.createDiv("bm-lk-anime-filter-row");
+      this.animeSegOptions = [
+        { value: "all", label: "全部", count: initialComputed.counts.all },
+        { value: "unlinked", label: "未关联", count: initialComputed.counts.unlinked },
+        { value: "linked", label: "已关联", count: initialComputed.counts.linked },
+        { value: "attention", label: "待确认", count: initialComputed.counts.attention }
+      ];
       const segFilter = v07Core.segmented(
-        [
-          { value: "all", label: "全部", count: counts.all },
-          { value: "unlinked", label: "未关联", count: counts.unlinked },
-          { value: "linked", label: "已关联", count: counts.linked },
-          { value: "attention", label: "待确认", count: counts.attention }
-        ],
+        this.animeSegOptions,
         this.animeLinkFilter,
         (val) => {
           this.animeLinkFilter = val;
           this.animeChunkLimit = 28;
           this.renderAnimeListOnly(resolveMap);
+          if (this.animeListHost) this.animeListHost.scrollTop = 0;
         },
         "is-small"
       );
+      this.animeSegHost = segFilter;
       filterBar.appendChild(segFilter);
+
+      const activeSortObj =
+        LINKER_SORT_OPTIONS.find((o) => o.v === this.animeSortMode) || LINKER_SORT_OPTIONS[0];
+      const sortPopBtn = filterBar.createEl("button", {
+        cls: `bm-lk-pop-trigger is-sm ${this.animeSortMode !== "default" ? "is-active" : ""}`.trim(),
+        attr: { type: "button", title: "对当前筛选出的动画列表进行排序" }
+      });
+      sortPopBtn.dataset.linkerControl = "sort-mode";
+      sortPopBtn.appendChild(v07Core.icon("sliders", 12));
+      const sortPopLabel = sortPopBtn.createSpan({
+        text: this.animeSortMode === "default" ? "排序：默认" : `排序：${activeSortObj.short}`
+      });
+      sortPopBtn.appendChild(v07Core.icon("chevronDown", 12, "bm-lk-pop-chev"));
+      sortPopBtn.onclick = (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        v07Core.popover(
+          sortPopBtn,
+          (box, close) => {
+            for (const sOpt of LINKER_SORT_OPTIONS) {
+              const itemBtn = box.createEl("button", {
+                cls: `bm7-menu-item bm-lk-pop-menu-item ${this.animeSortMode === sOpt.v ? "is-active" : ""}`.trim(),
+                attr: { type: "button" }
+              });
+              itemBtn.createSpan({ text: sOpt.t });
+              if (this.animeSortMode === sOpt.v) {
+                itemBtn.appendChild(v07Core.icon("check", 13));
+              }
+              itemBtn.onclick = (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                close();
+                if (this.animeSortMode === sOpt.v) return;
+                this.animeSortMode = sOpt.v;
+                this.animeChunkLimit = 28;
+                sortPopLabel.textContent = sOpt.v === "default" ? "排序：默认" : `排序：${sOpt.short}`;
+                sortPopBtn.classList.toggle("is-active", sOpt.v !== "default");
+                this.renderAnimeListOnly(resolveMap);
+                if (this.animeListHost) this.animeListHost.scrollTop = 0;
+              };
+            }
+          },
+          { width: 214, alignRight: true, title: "列表排序方式" }
+        );
+      };
 
       this.animeListHost = this.rightColEl.createDiv("bm-lk-anime-list");
       this.renderAnimeListOnly(resolveMap, desktop);
+    }
+
+    syncAnimeFilterSegmentCounts(counts) {
+      if (!this.animeSegHost || !counts || !Array.isArray(this.animeSegOptions)) return;
+      const btns = this.animeSegHost.querySelectorAll("button.bm7-seg-btn");
+      for (let i = 0; i < this.animeSegOptions.length; i++) {
+        const opt = this.animeSegOptions[i];
+        if (!opt || !Object.prototype.hasOwnProperty.call(counts, opt.value)) continue;
+        opt.count = counts[opt.value];
+        const btn = btns[i];
+        const cntEl = btn ? btn.querySelector(".bm7-seg-count") : null;
+        if (cntEl) cntEl.textContent = String(counts[opt.value]);
+      }
     }
 
     renderAnimeListOnly(resolveMap = null, desktop = isDesktopNodeAvailable()) {
@@ -3590,30 +3931,14 @@ function createLinkerModalClass() {
       v07Core.clear(this.animeListHost);
       const map = resolveMap || this.computeSummaryStats().resolveMap;
 
-      const q = normalizeUnicodeNfc(String(this.animeSearch || "").trim()).toLowerCase();
-      const filtered = this.allItems.filter((it) => {
-        const key = indexSvc.getAnimeBindingKey(it);
-        const res = map.get(key);
-        const hasValid = Boolean(res?.hasAnyBinding && (res.fileCount > 0 || res.extraFiles?.length > 0 || res.folders?.some((f) => f.status === "ok")));
-        if (this.animeLinkFilter === "linked" && !hasValid) return false;
-        if (this.animeLinkFilter === "unlinked" && hasValid) return false;
-        if (this.animeLinkFilter === "attention" && !res?.hasAttentionNeeded) return false;
-        if (this.animeWatchFilter !== "all" && it.state !== this.animeWatchFilter) return false;
-        if (q) {
-          const hay = normalizeUnicodeNfc(`${it.name || ""} ${it.japaneseName || ""} ${it.year || ""}`).toLowerCase();
-          if (!hay.includes(q)) return false;
-        }
-        return true;
+      const { items: filtered, counts } = filterAndSortLinkerAnimeItems(this.allItems, map, {
+        linkFilter: this.animeLinkFilter,
+        watchFilter: this.animeWatchFilter,
+        sortMode: this.animeSortMode,
+        search: this.animeSearch,
+        focusKey: this.focusKey
       });
-
-      // 若由特定作品触发打开，置顶该作品
-      if (this.focusKey) {
-        filtered.sort((a, b) => {
-          const ak = indexSvc.getAnimeBindingKey(a) === this.focusKey ? 1 : 0;
-          const bk = indexSvc.getAnimeBindingKey(b) === this.focusKey ? 1 : 0;
-          return bk - ak;
-        });
-      }
+      this.syncAnimeFilterSegmentCounts(counts);
 
       if (filtered.length === 0) {
         this.animeListHost.createDiv({
@@ -6018,6 +6343,10 @@ function openSafeMediaCleanupPreviewModal(plugin, itemsInput, opts = {}) {
 
 module.exports = {
   LOCAL_MEDIA_LINKER_CSS,
+  LINKER_WATCH_FILTER_OPTIONS,
+  LINKER_SORT_OPTIONS,
+  parseSeasonSortRank,
+  filterAndSortLinkerAnimeItems,
   computeInitialWatchedEpisodesForBatchArchive,
   openLocalMediaLinkerModal,
   openSafeMediaCleanupPreviewModal

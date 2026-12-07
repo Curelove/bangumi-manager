@@ -24,11 +24,11 @@ const THEME_META = {
   cinema: { name: "胶片放映单", hint: "齿孔与入场券" },
   cel: { name: "晴空画集", hint: "网点与色指定" },
   glow: { name: "柔光展签", hint: "卡纸与展签" },
-  follow: { name: "极简策展卡", hint: "跟随宿主亮暗" }
+  follow: { name: "极简卡片", hint: "跟随宿主亮暗" }
 };
 const SCOPE_META = {
-  season: { tab: "本季", kind: "本季策展" },
-  year: { tab: "年度", kind: "年度策展" },
+  season: { tab: "本季", kind: "本季汇总" },
+  year: { tab: "年度", kind: "年度汇总" },
   hall: { tab: "殿堂", kind: "殿堂精选" }
 };
 const MAX_WORKS = { season: 15, year: 24, hall: 18 };
@@ -1231,7 +1231,7 @@ function drawImprints(R, y) {
     cy += 64;
   });
   if (d.showHalls && model.halls.total > 0) {
-    txt(ctx, "六馆藏品", M, cy + 29, { font: labelF, color: P.ink3, spacing: 2 });
+    txt(ctx, "关联收录", M, cy + 29, { font: labelF, color: P.ink3, spacing: 2 });
     let cx = M + labelW;
     const items = [["characters", "角色", model.halls.characters], ["illustrations", "画册", model.halls.illustrations], ["voices", "音声", model.halls.voices]];
     const vf = F(26, P.meta === MONO ? MONO : P.title, 700);
@@ -2817,8 +2817,8 @@ function openCurationPosterStudioModal(plugin, vaultAnimeItems, options) {
       content.appendChild(root);
       root.appendChild(el("div", "bm100-cps-head", null, [
         el("div", "", null, [
-          el("h2", "", { text: "策展海报工坊" }),
-          el("p", "", { text: "选好范围与装帧，校样就是最终导出的样子。" })
+          el("h2", "", { text: "番剧分享长图" }),
+          el("p", "", { text: "选好范围与风格，左侧预览即为最终导出的高清图片。" })
         ])
       ]));
       const body = el("div", "bm100-cps-body");
@@ -2975,7 +2975,7 @@ function openCurationPosterStudioModal(plugin, vaultAnimeItems, options) {
         ["showScore", "个人评分", "小数分与几刷标记一起显示"],
         ["showQuotes", "手札金句", "从范围内的手札里挑最多三句"],
         ["showImprints", "偏爱印记", "常看的制作社、监督与风格"],
-        ["showHalls", "六馆藏品", "相关角色、画册、音声的收录数"]
+        ["showHalls", "关联收录", "相关角色、画册、音声的收录数"]
       ].forEach(([key, name, hint]) => {
         const b = el("button", "bm100-cps-toggle", { type: "button", role: "switch", onclick: () => {
           this.state[key] = !this.state[key];
@@ -3016,7 +3016,7 @@ function openCurationPosterStudioModal(plugin, vaultAnimeItems, options) {
         this.state.leadText = this.leadInput.value;
         this.schedule(false);
       });
-      signSec.appendChild(mkField("策展人署名", this.curatorInput));
+      signSec.appendChild(mkField("署名", this.curatorInput));
       signSec.appendChild(mkField("副标题", this.subtitleInput));
       signSec.appendChild(mkField("导语（留空则按统计自动写一句）", this.leadInput));
       inner.appendChild(signSec);
@@ -3142,12 +3142,12 @@ function openCurationPosterStudioModal(plugin, vaultAnimeItems, options) {
           extra.push(el("button", "bm100-cps-link", { type: "button", text: "在仓库中打开", onclick: () => this.openSaved(path) }));
           if (!isMobile()) extra.push(el("button", "bm100-cps-link", { type: "button", text: "在文件夹中显示", onclick: () => { if (!revealInFolder(plugin, path)) notify("当前环境无法打开系统文件夹"); } }));
           this.setStatus(`已保存到 ${path}（${sizeText}）`, extra);
-          notify("策展海报已保存到仓库");
+          notify("分享长图已保存到仓库");
         } else if (kind === "copy") {
           const ok = await copyBlobToClipboard(blob);
           if (ok) {
             this.setStatus(`长图已复制到剪贴板（${sizeText}）`);
-            notify("策展海报已复制");
+            notify("分享长图已复制");
           } else {
             this.setStatus("这个环境不支持直接复制图片，可以改用「保存到仓库」或「下载 PNG」。");
           }

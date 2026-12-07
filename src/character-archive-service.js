@@ -8734,7 +8734,7 @@ function renderCharacterGallerySection(
               .setTitle("查看角色完整档案")
               .onClick(() => openCharacterDetailModal(plugin, ch, vaultAnimeByTitle, onFullRefresh))
           );
-          menu.addItem((mi) => mi.setTitle("六馆巡礼图谱（关联作品与声优）").onClick(triggerCharWand));
+          menu.addItem((mi) => mi.setTitle("查看作品关联（关联作品与声优）").onClick(triggerCharWand));
           menu.addItem((mi) =>
             mi
               .setTitle("立绘取景 / 换图 / 身高校准")
@@ -8803,7 +8803,7 @@ function renderCharacterGallerySection(
       const primaryCv = String(ch.cv).split(/[/／、,，;；]+/)[0].trim() || String(ch.cv).trim();
       const cvChip = traitsRow.createEl("button", {
         cls: "curator-char-attr-chip is-cv",
-        attr: { type: "button", title: `点击探索声优「${primaryCv}」六馆巡礼图谱` },
+        attr: { type: "button", title: `点击查看声优「${primaryCv}」的关联作品与角色` },
         text: `CV: ${ch.cv}`
       });
       cvChip.style.cursor = "pointer";

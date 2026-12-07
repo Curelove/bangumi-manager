@@ -6131,7 +6131,7 @@ await this.saveAndSynchronizeNoteScores();
 
     const cfg = gameCapsuleService.ensureGameCapsuleSettings(this.plugin);
 
-    new Setting(container)
+    const gameCapsuleMasterSetting = new Setting(container)
       .setName("游戏运行时启用桌面侧边手札胶囊")
       .setDesc(
         "开启后，当启动已收录游戏（或开始计时）时，自动在显示器左右旁侧挂起窄窄的半透明竖条；光标移近时亮显浮起，点击即展开与档案馆实时镜像同步的「游戏手札」浮窗。平时未运行游戏时不占用屏幕；关闭本浮窗不会影响上方的游戏游玩时长自动记录。"
@@ -6159,6 +6159,7 @@ await this.saveAndSynchronizeNoteScores();
           gameCapsuleService.openCapsulePreview(this.plugin);
         });
       });
+    gameCapsuleMasterSetting.settingEl.dataset.bgmSettingAnchor = "game-capsule";
 
     if (compact && !cfg.enabled) {
       return;
@@ -6301,6 +6302,7 @@ await this.saveAndSynchronizeNoteScores();
           this.display();
         });
       });
+    masterSetting.settingEl.dataset.bgmSettingAnchor = "anime-companion";
 
     if (capsuleSvc && typeof capsuleSvc.openAnimeCapsulePreview === "function") {
       masterSetting.addButton((btn) => {
@@ -6464,11 +6466,11 @@ await this.saveAndSynchronizeNoteScores();
         });
     });
 
-    // 外链引导与对账台直达按钮
+    // 外链引导与双向同步直达按钮
     const guideSetting = new Setting(container)
-      .setName("双栏校书对账台与令牌获取")
+      .setName("Bangumi 账号双向同步与个人令牌获取")
       .setDesc(
-        "逐条核对本地馆藏与 Bangumi 云端的进度、状态和评分差异，拉回本地时 100% 保护 Markdown 正文与观片手札。"
+        "逐条核对本地与 Bangumi 云端的进度、状态和评分差异，支持将本地记录写回 Bangumi 账号；拉回本地时 100% 保护 Markdown 正文与观片手札。"
       );
 
     guideSetting.addButton((btn) => {
@@ -6481,7 +6483,7 @@ await this.saveAndSynchronizeNoteScores();
 
     guideSetting.addButton((btn) => {
       btn
-        .setButtonText("打开校书对账台")
+        .setButtonText("打开双向同步与核对")
         .setCta()
         .onClick(async () => {
           if (typeof this.plugin.openBangumiSyncReconcileModal === "function") {

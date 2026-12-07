@@ -2698,10 +2698,10 @@ function detectQbittorrentStatus(plugin) {
 }
 
 /**
- * 启动本机 qBittorrent 客户端
+ * 启动本机 qBittorrent 客户端（全异步，不阻塞界面）
  */
 async function launchQbittorrentClient(plugin, opts = {}) {
-  const status = detectQbittorrentStatus(plugin);
+  const status = await downloaderAdapters.detectQbittorrentCliStatusAsync(plugin, { forceRefresh: true });
   if (!status.installed || !status.exePath) {
     return { ok: false, reason: "not_installed", status };
   }
@@ -2717,7 +2717,7 @@ async function launchQbittorrentClient(plugin, opts = {}) {
     });
     child.unref();
     await new Promise((r) => setTimeout(r, 1400));
-    const afterStatus = detectQbittorrentStatus(plugin);
+    const afterStatus = await downloaderAdapters.detectQbittorrentCliStatusAsync(plugin, { forceRefresh: true });
     return { ok: true, alreadyRunning: false, status: afterStatus };
   } catch (err) {
     return { ok: false, reason: err.message, status };
@@ -2968,6 +2968,145 @@ function enrichMagnetUrlWithTrackers(rawMagnet) {
   return s + missingSuffix;
 }
 
+const DISPATCH_LEDGER_MAX_ENTRIES = 160;
+const DISPATCH_LEDGER_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+
+function ensureDownloadDispatchLedger(plugin) {
+  if (!plugin || !plugin.settings) return {};
+  if (
+    !plugin.settings.downloadDispatchLedger ||
+    typeof plugin.settings.downloadDispatchLedger !== "object" ||
+    Array.isArray(plugin.settings.downloadDispatchLedger)
+  ) {
+    plugin.settings.downloadDispatchLedger = {};
+  }
+  return plugin.settings.downloadDispatchLedger;
+}
+
+function recordDownloadDispatchLedger(plugin, item, episodeTargets, dlRes, source = "manual") {
+  if (!plugin?.settings || !dlRes || !dlRes.ok || dlRes.tier === 3) return;
+  const targets = (Array.isArray(episodeTargets) ? episodeTargets : [episodeTargets]).filter(Boolean);
+  if (targets.length === 0) return;
+
+  const ledger = ensureDownloadDispatchLedger(plugin);
+  const now = Date.now();
+  const animeName = String(item?.name || "").trim();
+  const savePath = String(dlRes.savePath || item?.downloadPath || "").trim();
+
+  for (const t of targets) {
+    if (!t || typeof t !== "object") continue;
+    const hash = String(t.infoHash || "").trim().toLowerCase();
+    const epNum = Number.isFinite(Number(t.episode)) ? Number(t.episode) : null;
+    const key = hash || (animeName && epNum !== null ? `ep::${animeName}::${epNum}` : "");
+    if (!key) continue;
+    ledger[key] = {
+      hash,
+      animeName,
+      episode: epNum,
+      title: String(t.title || "").slice(0, 180),
+      sizeBytes: Number(t.sizeBytes) || parseFileSizeToBytes(t.size || "") || 0,
+      adapterId: String(dlRes.adapterId || ""),
+      savePath,
+      dispatchedAt: now,
+      source: source === "auto_rss" ? "auto_rss" : "manual"
+    };
+  }
+
+  // 滚动裁剪过期与超量记录，保持 data.json 轻量
+  const entries = Object.entries(ledger).filter(
+    ([, rec]) => rec && typeof rec === "object" && now - (Number(rec.dispatchedAt) || 0) <= DISPATCH_LEDGER_TTL_MS
+  );
+  entries.sort((a, b) => (Number(b[1].dispatchedAt) || 0) - (Number(a[1].dispatchedAt) || 0));
+  const nextLedger = {};
+  for (const [k, v] of entries.slice(0, DISPATCH_LEDGER_MAX_ENTRIES)) {
+    nextLedger[k] = v;
+  }
+  plugin.settings.downloadDispatchLedger = nextLedger;
+  if (typeof plugin.saveSettings === "function") {
+    plugin.saveSettings().catch(() => {});
+  }
+}
+
+function getDownloadDispatchLedgerForAnime(plugin, item) {
+  const ledger = ensureDownloadDispatchLedger(plugin);
+  const byHash = new Map();
+  const byEpisode = new Map();
+  const animeName = String(item?.name || "").trim();
+  const normSave = normalizeSubSavePathKey(item?.downloadPath);
+  const now = Date.now();
+
+  for (const [k, rec] of Object.entries(ledger)) {
+    if (!rec || typeof rec !== "object") continue;
+    if (now - (Number(rec.dispatchedAt) || 0) > DISPATCH_LEDGER_TTL_MS) continue;
+    const hash = String(rec.hash || "").trim().toLowerCase();
+    if (hash) byHash.set(hash, rec);
+    const sameAnime =
+      (animeName && rec.animeName === animeName) ||
+      (normSave && normSave !== "无" && normalizeSubSavePathKey(rec.savePath) === normSave);
+    if (sameAnime && Number.isFinite(Number(rec.episode))) {
+      const ep = Number(rec.episode);
+      const prev = byEpisode.get(ep);
+      if (!prev || (Number(rec.dispatchedAt) || 0) > (Number(prev.dispatchedAt) || 0)) {
+        byEpisode.set(ep, rec);
+      }
+    }
+  }
+  return { byHash, byEpisode };
+}
+
+function pruneCompletedDispatchLedger(plugin, item, localEpSet) {
+  if (!plugin?.settings?.downloadDispatchLedger || !(localEpSet instanceof Set) || localEpSet.size === 0) return false;
+  const ledger = plugin.settings.downloadDispatchLedger;
+  const animeName = String(item?.name || "").trim();
+  const normSave = normalizeSubSavePathKey(item?.downloadPath);
+  let removed = false;
+  for (const [k, rec] of Object.entries(ledger)) {
+    if (!rec || typeof rec !== "object") continue;
+    const sameAnime =
+      (animeName && rec.animeName === animeName) ||
+      (normSave && normSave !== "无" && normalizeSubSavePathKey(rec.savePath) === normSave);
+    if (sameAnime && Number.isFinite(Number(rec.episode)) && localEpSet.has(Number(rec.episode))) {
+      delete ledger[k];
+      removed = true;
+    }
+  }
+  if (removed && typeof plugin.saveSettings === "function") {
+    plugin.saveSettings().catch(() => {});
+  }
+  return removed;
+}
+
+function detectQbBtBackupHashPresence(hashes) {
+  const result = new Map();
+  if (!isDesktopNodeAvailable() || !Array.isArray(hashes) || hashes.length === 0) return result;
+  const backupDir = getQbittorrentBtBackupDir();
+  if (!backupDir) return result;
+  try {
+    if (!fs.existsSync(backupDir)) return result;
+    for (const rawH of hashes) {
+      const h = String(rawH || "").trim().toLowerCase();
+      if (!h || h.length < 20) continue;
+      const fastPath = path.join(backupDir, `${h}.fastresume`);
+      const torPath = path.join(backupDir, `${h}.torrent`);
+      let exists = false;
+      let mtimeMs = 0;
+      try {
+        if (fs.existsSync(fastPath)) {
+          exists = true;
+          mtimeMs = Number(fs.statSync(fastPath).mtimeMs) || 0;
+        } else if (fs.existsSync(torPath)) {
+          exists = true;
+          mtimeMs = Number(fs.statSync(torPath).mtimeMs) || 0;
+        }
+      } catch (_) {}
+      if (exists) {
+        result.set(h, { inQbBackup: true, mtimeMs });
+      }
+    }
+  } catch (_) {}
+  return result;
+}
+
 /**
  * 统一三档下载投递入口（兼容 qB CLI、qB WebUI、Aria2/Motrix RPC、比特彗星/迅雷/FDM/系统默认 BT、网盘磁力复制）
  */
@@ -2979,6 +3118,9 @@ async function dispatchDownloadForAnime(plugin, item, episodeTargets, options = 
     enrichMagnetFn: enrichMagnetUrlWithTrackers,
     compactMagnetFn: buildCompactMobileMagnet
   });
+  if (res && res.ok && res.tier !== 3) {
+    recordDownloadDispatchLedger(plugin, item, episodeTargets, res, options.dispatchSource || "manual");
+  }
   if (res && res.ok && res.tier === 1) {
     const meta = downloaderAdapters.getDownloaderMeta(res.adapterId);
     roxyMascotService.emitRoxyEvent(plugin, {
@@ -3449,8 +3591,11 @@ async function pollPluginRssSubscriptions(plugin, options = {}) {
     let dispatched = 0;
     let skippedStopped = 0;
     let versionUpgradedCount = 0;
+    let errorCount = 0;
+    let lastError = "";
     let qbNotReady = false;
     let dirty = false;
+    const perSubResults = [];
 
     for (const [key, sub] of entriesToPoll) {
       if (!sub || (!options.includePaused && sub.enabled === false) || !sub.rssUrl) continue;
@@ -3470,6 +3615,11 @@ async function pollPluginRssSubscriptions(plugin, options = {}) {
         !options.targetItem
       ) {
         skippedStopped++;
+        if (sub.lastCheckStatus !== "skipped_watch_state") {
+          sub.lastCheckStatus = "skipped_watch_state";
+          sub.lastError = "";
+          dirty = true;
+        }
         continue;
       }
       if (resolved.matched && noteItem.file?.path && sub.notePath !== noteItem.file.path) {
@@ -3482,6 +3632,16 @@ async function pollPluginRssSubscriptions(plugin, options = {}) {
       const directId = downloaderAdapters.canDownloaderAutoFollow(itemDlId) ? itemDlId : "qb_cli";
       if (!options.bypassQbCheckForTest && directId === "qb_cli" && (!qbStatus.enabled || !qbStatus.installed)) {
         qbNotReady = true;
+        errorCount++;
+        const msg = !qbStatus.enabled
+          ? "qBittorrent 联动已关闭，无法自动投递新集"
+          : "未在本机检测到 qBittorrent 客户端，无法自动投递新集";
+        lastError = msg;
+        sub.lastCheckedAt = Date.now();
+        sub.lastCheckStatus = "error_downloader";
+        sub.lastError = msg;
+        dirty = true;
+        perSubResults.push({ key, status: "error_downloader", error: msg, dispatched: 0 });
         continue;
       }
 
@@ -3489,10 +3649,28 @@ async function pollPluginRssSubscriptions(plugin, options = {}) {
       let xml = "";
       try {
         xml = await fetchXmlFn(sub.rssUrl);
-      } catch (_) {
+      } catch (fetchErr) {
+        errorCount++;
+        const errMsg = `拉取 RSS 订阅失败：${String(fetchErr?.message || "网络超时或站点不可达")}`;
+        lastError = errMsg;
+        sub.lastCheckedAt = Date.now();
+        sub.lastCheckStatus = "error_rss";
+        sub.lastError = errMsg;
+        dirty = true;
+        perSubResults.push({ key, status: "error_rss", error: errMsg, dispatched: 0 });
         continue;
       }
-      if (!xml) continue;
+      if (!xml) {
+        errorCount++;
+        const errMsg = "RSS 源返回为空，稍后自动重试";
+        lastError = errMsg;
+        sub.lastCheckedAt = Date.now();
+        sub.lastCheckStatus = "error_rss";
+        sub.lastError = errMsg;
+        dirty = true;
+        perSubResults.push({ key, status: "error_rss", error: errMsg, dispatched: 0 });
+        continue;
+      }
 
       const subAnimeCtx = {
         name: noteItem.name || sub.animeName || key,
@@ -3537,12 +3715,10 @@ async function pollPluginRssSubscriptions(plugin, options = {}) {
       const mustNotRaw = String(sub.mustNotContain || "720p|720P|480p").trim();
 
       const newTargets = [];
+      let filteredOutNewCount = 0;
+      let alreadyDispatchedPendingCount = 0;
       for (const epItem of dedup.episodes) {
         if (!epItem.infoHash) continue;
-        if (matchedSet.has(epItem.infoHash)) continue;
-        const itemTitle = String(epItem.title || "");
-        if (mustContainRaw && !matchesQbWildcardFilter(itemTitle, mustContainRaw)) continue;
-        if (mustNotRaw && matchesQbWildcardFilter(itemTitle, mustNotRaw)) continue;
         const epNum = Number(epItem.episode);
         const decision = shouldDispatchRssEpisodeWithV2Upgrade({
           epNum,
@@ -3550,6 +3726,19 @@ async function pollPluginRssSubscriptions(plugin, options = {}) {
           watchedEp,
           localEpMaxVersionMap
         });
+        if (matchedSet.has(epItem.infoHash)) {
+          if (decision.shouldDispatch) alreadyDispatchedPendingCount++;
+          continue;
+        }
+        const itemTitle = String(epItem.title || "");
+        if (mustContainRaw && !matchesQbWildcardFilter(itemTitle, mustContainRaw)) {
+          if (decision.shouldDispatch) filteredOutNewCount++;
+          continue;
+        }
+        if (mustNotRaw && matchesQbWildcardFilter(itemTitle, mustNotRaw)) {
+          if (decision.shouldDispatch) filteredOutNewCount++;
+          continue;
+        }
         if (!decision.shouldDispatch) {
           matchedSet.add(epItem.infoHash);
           dirty = true;
@@ -3571,7 +3760,10 @@ async function pollPluginRssSubscriptions(plugin, options = {}) {
       }
 
       if (newTargets.length > 0) {
-        const dlRes = await dispatchFn(plugin, noteItem, newTargets, { adapterId: directId });
+        const dlRes = await dispatchFn(plugin, noteItem, newTargets, {
+          adapterId: directId,
+          dispatchSource: "auto_rss"
+        });
         if (dlRes && dlRes.ok) {
           dispatched += newTargets.length;
           const upgradedList = newTargets.filter((t) => t._isVersionUpgrade);
@@ -3580,6 +3772,15 @@ async function pollPluginRssSubscriptions(plugin, options = {}) {
           sub.lastMatchTitle = upgradedList.length > 0
             ? `[${upgradedList[0]._upgradeTag || "v2 修正版升级"}] ${upgradedList[0].title || ""}`
             : newTargets[0].title || "";
+          sub.lastDispatchedAt = Date.now();
+          sub.lastDispatchedCount = newTargets.length;
+          sub.lastDispatchedEpisodes = newTargets
+            .map((t) => Number(t.episode))
+            .filter((n) => Number.isFinite(n) && n > 0)
+            .sort((a, b) => a - b);
+          sub.lastCheckStatus = "ok_dispatched";
+          sub.lastError = "";
+          sub.lastFilteredNote = "";
           if (upgradedList.length > 0) {
             try {
               const actSvc = require("./anime-activity-and-random-service.js");
@@ -3598,8 +3799,29 @@ async function pollPluginRssSubscriptions(plugin, options = {}) {
               }
             } catch (_) {}
           }
+          perSubResults.push({ key, status: "ok_dispatched", dispatched: newTargets.length, episodes: sub.lastDispatchedEpisodes });
+          dirty = true;
+        } else {
+          errorCount++;
+          const dlErrMsg = `投递至下载器失败：${String(dlRes?.reason || "下载器未响应")}`;
+          lastError = dlErrMsg;
+          sub.lastCheckStatus = "error_downloader";
+          sub.lastError = dlErrMsg;
+          perSubResults.push({ key, status: "error_downloader", error: dlErrMsg, dispatched: 0 });
           dirty = true;
         }
+      } else {
+        sub.lastCheckStatus = "ok_up_to_date";
+        sub.lastError = "";
+        if (filteredOutNewCount > 0) {
+          sub.lastFilteredNote = `RSS 中有 ${filteredOutNewCount} 条新集被过滤词排除`;
+        } else if (alreadyDispatchedPendingCount > 0) {
+          sub.lastFilteredNote = `${alreadyDispatchedPendingCount} 集此前已推送至下载器，尚未完成落盘`;
+        } else {
+          sub.lastFilteredNote = "";
+        }
+        perSubResults.push({ key, status: "ok_up_to_date", dispatched: 0, note: sub.lastFilteredNote });
+        dirty = true;
       }
       sub.matchedHashes = Array.from(matchedSet).slice(-400);
       sub.lastCheckedAt = Date.now();
@@ -3613,6 +3835,9 @@ async function pollPluginRssSubscriptions(plugin, options = {}) {
       dispatched,
       skippedStopped,
       versionUpgradedCount,
+      errorCount,
+      lastError,
+      perSubResults,
       ...(qbNotReady ? { qbNotReady: true } : {})
     };
   } finally {
@@ -3765,6 +3990,13 @@ function getAnimeAutoFollowState(plugin, item) {
   });
   const activeNative = nativeMatches.find((r) => r.enabled);
 
+  const schedState = (plugin && plugin._rssSchedulerState) || null;
+  const schedMeta = {
+    nextScheduledCheckAt: Number(schedState?.nextRunAt) || 0,
+    schedulerIntervalMs: Number(schedState?.intervalMs) || 25 * 60 * 1000,
+    schedulerRunning: Boolean(schedState?.running)
+  };
+
   if (activeSub) {
     return {
       status: "active",
@@ -3774,8 +4006,20 @@ function getAnimeAutoFollowState(plugin, item) {
       streamId: String(activeSub.sub.streamId || ""),
       rssUrl: String(activeSub.sub.rssUrl || ""),
       savePath: String(activeSub.sub.savePath || item?.downloadPath || ""),
-      lastCheckedAt: activeSub.sub.lastCheckedAt || 0,
+      mustContain: String(activeSub.sub.mustContain || ""),
+      mustNotContain: String(activeSub.sub.mustNotContain || "720p|720P|480p"),
+      lastCheckedAt: Number(activeSub.sub.lastCheckedAt) || 0,
+      lastCheckStatus: String(activeSub.sub.lastCheckStatus || ""),
+      lastError: String(activeSub.sub.lastError || ""),
+      lastDispatchedAt: Number(activeSub.sub.lastDispatchedAt) || 0,
+      lastDispatchedCount: Number(activeSub.sub.lastDispatchedCount) || 0,
+      lastDispatchedEpisodes: Array.isArray(activeSub.sub.lastDispatchedEpisodes)
+        ? activeSub.sub.lastDispatchedEpisodes.slice()
+        : [],
+      lastFilteredNote: String(activeSub.sub.lastFilteredNote || ""),
       lastMatchTitle: activeSub.sub.lastMatchTitle || "",
+      matchedHashesCount: Array.isArray(activeSub.sub.matchedHashes) ? activeSub.sub.matchedHashes.length : 0,
+      ...schedMeta,
       totalActiveCount,
       totalRuleCount
     };
@@ -3789,6 +4033,14 @@ function getAnimeAutoFollowState(plugin, item) {
       streamId: String(item?.downloadStreamId || ""),
       rssUrl: activeNative.feeds[0] || item?.rssUrl || "",
       savePath: activeNative.savePath || item?.downloadPath || "",
+      lastCheckedAt: 0,
+      lastCheckStatus: "native_qb",
+      lastError: "",
+      lastDispatchedAt: 0,
+      lastDispatchedCount: 0,
+      lastDispatchedEpisodes: [],
+      lastFilteredNote: "",
+      ...schedMeta,
       totalActiveCount: totalActiveCount + 1,
       totalRuleCount: totalRuleCount + 1
     };
@@ -3802,8 +4054,20 @@ function getAnimeAutoFollowState(plugin, item) {
       streamId: String(primarySub.sub.streamId || ""),
       rssUrl: String(primarySub.sub.rssUrl || ""),
       savePath: String(primarySub.sub.savePath || item?.downloadPath || ""),
-      lastCheckedAt: primarySub.sub.lastCheckedAt || 0,
+      mustContain: String(primarySub.sub.mustContain || ""),
+      mustNotContain: String(primarySub.sub.mustNotContain || "720p|720P|480p"),
+      lastCheckedAt: Number(primarySub.sub.lastCheckedAt) || 0,
+      lastCheckStatus: String(primarySub.sub.lastCheckStatus || ""),
+      lastError: String(primarySub.sub.lastError || ""),
+      lastDispatchedAt: Number(primarySub.sub.lastDispatchedAt) || 0,
+      lastDispatchedCount: Number(primarySub.sub.lastDispatchedCount) || 0,
+      lastDispatchedEpisodes: Array.isArray(primarySub.sub.lastDispatchedEpisodes)
+        ? primarySub.sub.lastDispatchedEpisodes.slice()
+        : [],
+      lastFilteredNote: String(primarySub.sub.lastFilteredNote || ""),
       lastMatchTitle: primarySub.sub.lastMatchTitle || "",
+      matchedHashesCount: Array.isArray(primarySub.sub.matchedHashes) ? primarySub.sub.matchedHashes.length : 0,
+      ...schedMeta,
       totalActiveCount,
       totalRuleCount
     };
@@ -4062,7 +4326,7 @@ function openAllRssSubscriptionsManagerModal(plugin, onChanged = null) {
       });
       titleCol.createDiv({
         cls: "curator-dl-meta-sub",
-        text: "集中查看并控制所有番剧的后台自动下载（开启中的「在看 / 想看」番剧每 30 分钟检查新集并推送至 qBittorrent，自动跳过已看与本地已有集数；「已看 / 搁置 / 已弃」将自动静默挂起）。"
+        text: "集中查看并控制所有番剧的后台自动下载（开启中的「在看 / 想看」番剧启动后自动核对，并每 25 分钟检查新集推送至下载器，自动跳过已看与本地已有集数；「已看 / 搁置 / 已弃」自动静默挂起）。"
       });
 
       const toolbar = contentEl.createDiv("curator-dl-submgr-toolbar");
@@ -4117,10 +4381,14 @@ function openAllRssSubscriptionsManagerModal(plugin, onChanged = null) {
           this.render();
           if (NoticeClass) {
             const skipHint = res.skippedStopped > 0 ? `（已跳过 ${res.skippedStopped} 部已看/搁置/已弃番剧）` : "";
+            const errHint = res.errorCount > 0 ? `；另有 ${res.errorCount} 部异常：${res.lastError || "请查看列表红标"}` : "";
             new NoticeClass(
               res.dispatched > 0
-                ? `已检查 ${res.checked} 部追更番剧，发现并添加 ${res.dispatched} 集新更新至 qBittorrent${skipHint}`
-                : `已检查 ${res.checked} 部「在看 / 想看」追更番剧，当前暂无未下载的新集${skipHint}`
+                ? `已检查 ${res.checked} 部追更番剧，发现并添加 ${res.dispatched} 集新更新${skipHint}${errHint}`
+                : res.errorCount > 0
+                ? `已检查 ${res.checked} 部追更番剧，遇到 ${res.errorCount} 处异常：${res.lastError || "请检查网络或下载器"}${skipHint}`
+                : `已检查 ${res.checked} 部「在看 / 想看」追更番剧，当前暂无未下载的新集${skipHint}`,
+              res.errorCount > 0 ? 5200 : 3800
             );
           }
         };
@@ -4156,9 +4424,18 @@ function openAllRssSubscriptionsManagerModal(plugin, onChanged = null) {
         const row = listWrap.createDiv("curator-dl-ep-row");
         const badgeCol = row.createDiv("curator-dl-ep-badge-col");
         const isStoppedByState = entry.isEnabled && isAutoFollowStoppedWatchState(entry.watchState);
+        const hasErr = Boolean(entry.isEnabled && !isStoppedByState && entry.sub.lastError);
         badgeCol.createSpan({
-          cls: `curator-dl-ep-local-tag ${entry.isEnabled && !isStoppedByState ? "is-ok" : ""}`,
-          text: !entry.isEnabled ? "已暂停" : isStoppedByState ? "已挂起" : "追更中"
+          cls: `curator-dl-ep-local-tag ${
+            hasErr ? "is-err" : entry.isEnabled && !isStoppedByState ? "is-ok" : ""
+          }`,
+          text: !entry.isEnabled
+            ? "已暂停"
+            : isStoppedByState
+            ? "已挂起"
+            : hasErr
+            ? "拉取异常"
+            : "追更中"
         });
         badgeCol.createSpan({
           cls: "curator-dl-stream-tag",
@@ -4179,11 +4456,30 @@ function openAllRssSubscriptionsManagerModal(plugin, onChanged = null) {
           };
         }
         const metaParts = [`锁定源：${entry.sourceLabel}`];
+        if (entry.sub.lastCheckedAt) {
+          metaParts.push(`上次检查：${formatRelativeAgoCn(entry.sub.lastCheckedAt)}`);
+        } else {
+          metaParts.push("尚未检查");
+        }
+        if (entry.sub.lastDispatchedAt && Array.isArray(entry.sub.lastDispatchedEpisodes) && entry.sub.lastDispatchedEpisodes.length > 0) {
+          metaParts.push(`最近推送：EP${entry.sub.lastDispatchedEpisodes.map((n) => String(n).padStart(2, "0")).join("/")}`);
+        }
         if (entry.savePath && entry.savePath !== "无") metaParts.push(`保存至：${entry.savePath}`);
         infoCol.createDiv({
           cls: "curator-dl-ep-sub",
           text: metaParts.join(" · ")
         });
+        if (hasErr) {
+          infoCol.createDiv({
+            cls: "bm9-dl-ep-live-detail is-err",
+            text: `异常原因：${entry.sub.lastError}`
+          });
+        } else if (entry.sub.lastFilteredNote) {
+          infoCol.createDiv({
+            cls: "bm9-dl-ep-live-detail is-warn",
+            text: entry.sub.lastFilteredNote
+          });
+        }
 
         const actCol = row.createDiv("curator-dl-ep-actions-col");
         if (entry.matchedNote) {
@@ -4269,10 +4565,27 @@ async function syncRssFeedAndRuleToQbittorrent(
     }
     if (m.key !== ruleName) delete subMap[m.key];
   }
-  for (const ep of Array.isArray(missingEpisodes) ? missingEpisodes : []) {
-    if (ep?.infoHash) seedHashes.add(String(ep.infoHash).toLowerCase());
+
+  let dispatchedCount = 0;
+  let dispatchError = "";
+  const dispatchedEps = [];
+  if (Array.isArray(missingEpisodes) && missingEpisodes.length > 0) {
+    const dlRes = await dispatchDownloadToQbittorrent(plugin, item, missingEpisodes, {
+      dispatchSource: "auto_rss"
+    });
+    if (dlRes && dlRes.ok) {
+      dispatchedCount = dlRes.dispatchedCount || missingEpisodes.length;
+      for (const ep of missingEpisodes) {
+        if (ep?.infoHash) seedHashes.add(String(ep.infoHash).toLowerCase());
+        const n = Number(ep?.episode);
+        if (Number.isFinite(n) && n > 0) dispatchedEps.push(n);
+      }
+    } else {
+      dispatchError = String(dlRes?.reason || "当前下载器未能接收任务，稍后会自动重试");
+    }
   }
 
+  const nowTs = Date.now();
   subMap[ruleName] = {
     animeName: ruleName,
     notePath: item?.file?.path || "",
@@ -4283,22 +4596,27 @@ async function syncRssFeedAndRuleToQbittorrent(
     mustContain: "",
     mustNotContain: "720p|720P|480p",
     enabled: true,
-    baselineTimeMs: Date.now(),
+    baselineTimeMs: nowTs,
     matchedHashes: Array.from(seedHashes).slice(-400),
-    lastCheckedAt: Date.now(),
-    updatedAt: Date.now()
+    lastCheckedAt: nowTs,
+    lastCheckStatus: dispatchError
+      ? "error_downloader"
+      : dispatchedCount > 0
+      ? "ok_dispatched"
+      : "ok_up_to_date",
+    lastError: dispatchError,
+    ...(dispatchedCount > 0
+      ? {
+          lastDispatchedAt: nowTs,
+          lastDispatchedCount: dispatchedCount,
+          lastDispatchedEpisodes: dispatchedEps.sort((a, b) => a - b)
+        }
+      : {}),
+    updatedAt: nowTs
   };
 
   if (plugin && typeof plugin.saveSettings === "function") {
     await plugin.saveSettings().catch(() => {});
-  }
-
-  let dispatchedCount = 0;
-  if (Array.isArray(missingEpisodes) && missingEpisodes.length > 0) {
-    const dlRes = await dispatchDownloadToQbittorrent(plugin, item, missingEpisodes);
-    if (dlRes && dlRes.ok) {
-      dispatchedCount = dlRes.dispatchedCount || missingEpisodes.length;
-    }
   }
 
   return {
@@ -4308,7 +4626,8 @@ async function syncRssFeedAndRuleToQbittorrent(
     ruleName,
     savePath: normSavePath,
     restartedQb: false,
-    dispatchedCount
+    dispatchedCount,
+    dispatchError
   };
 }
 
@@ -5819,6 +6138,237 @@ const DOWNLOAD_MODAL_V099_CSS = String.raw`
   font-size:12px;
 }
 
+/* v1.0.1 自动追更健康条、诊断抽屉与实时下载进度条 */
+.bm9-dl-health-host{
+  margin-top:2px;
+}
+.bm9-dl-health-bar{
+  border-radius:11px;
+  border:1px solid var(--bm7-line);
+  background:var(--bm7-surface-2);
+  overflow:hidden;
+  transition:border-color .16s ease, background .16s ease;
+}
+.bm9-dl-health-bar.is-warn{
+  border-color:color-mix(in srgb, var(--bm7-gold) 44%, var(--bm7-line));
+  background:color-mix(in srgb, var(--bm7-gold) 7%, var(--bm7-surface-2));
+}
+.bm9-dl-health-bar.is-err{
+  border-color:color-mix(in srgb, var(--bm7-live) 46%, var(--bm7-line));
+  background:color-mix(in srgb, var(--bm7-live) 7%, var(--bm7-surface-2));
+}
+.bm9-dl-health-bar.is-active{
+  border-color:color-mix(in srgb, var(--bm7-accent) 44%, var(--bm7-line));
+  background:color-mix(in srgb, var(--bm7-accent) 7%, var(--bm7-surface-2));
+}
+.bm9-dl-health-row{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+  flex-wrap:wrap;
+  padding:8px 12px;
+}
+.bm9-dl-health-main{
+  display:flex;
+  align-items:center;
+  gap:8px;
+  flex:1 1 260px;
+  min-width:0;
+}
+.bm9-dl-health-dot{
+  width:8px;
+  height:8px;
+  border-radius:999px;
+  flex-shrink:0;
+  background:var(--bm7-ok);
+}
+.bm9-dl-health-bar.is-warn .bm9-dl-health-dot{ background:var(--bm7-gold); }
+.bm9-dl-health-bar.is-err .bm9-dl-health-dot{ background:var(--bm7-live); }
+.bm9-dl-health-bar.is-active .bm9-dl-health-dot{
+  background:var(--bm7-accent);
+  box-shadow:0 0 0 3px color-mix(in srgb, var(--bm7-accent) 22%, transparent);
+}
+.bm9-dl-health-text{
+  display:flex;
+  align-items:baseline;
+  flex-wrap:wrap;
+  gap:2px 8px;
+  font-size:12.5px;
+  color:var(--bm7-ink);
+  line-height:1.45;
+  min-width:0;
+  word-break:break-word;
+}
+.bm9-dl-health-headline{
+  font-weight:650;
+  color:var(--bm7-ink);
+}
+.bm9-dl-health-sub{
+  font-size:12px;
+  color:var(--bm7-ink-2);
+}
+.bm9-dl-health-actions{
+  display:flex;
+  align-items:center;
+  gap:6px;
+  flex-wrap:wrap;
+  flex-shrink:0;
+}
+.bm9-dl-diag-drawer{
+  padding:10px 12px 11px;
+  border-top:1px dashed var(--bm7-line);
+  background:color-mix(in srgb, var(--bm7-surface) 76%, transparent);
+  display:flex;
+  flex-direction:column;
+  gap:7px;
+  font-size:12px;
+  line-height:1.5;
+  color:var(--bm7-ink-2);
+}
+.bm9-dl-diag-grid{
+  display:grid;
+  grid-template-columns:repeat(2, minmax(0, 1fr));
+  gap:6px 14px;
+}
+.bm9-dl-diag-item{
+  display:flex;
+  flex-direction:column;
+  gap:1px;
+  min-width:0;
+}
+.bm9-dl-diag-k{
+  font-size:11.5px;
+  color:var(--bm7-ink-3);
+  font-weight:600;
+}
+.bm9-dl-diag-v{
+  font-size:12px;
+  color:var(--bm7-ink);
+  word-break:break-word;
+}
+.bm9-dl-diag-v.is-err{ color:var(--bm7-live); font-weight:600; }
+.bm9-dl-diag-v.is-warn{ color:var(--bm7-gold); font-weight:600; }
+.bm9-dl-diag-v.is-ok{ color:var(--bm7-ok); font-weight:600; }
+.bm9-dl-diag-reason{
+  padding:7px 10px;
+  border-radius:8px;
+  background:var(--bm7-surface-2);
+  border:1px solid var(--bm7-line);
+  color:var(--bm7-ink);
+  font-size:12px;
+  line-height:1.5;
+}
+.bm9-dl-webui-guide{
+  padding:8px 10px;
+  border-radius:8px;
+  border:1px dashed color-mix(in srgb, var(--bm7-accent) 42%, var(--bm7-line));
+  background:color-mix(in srgb, var(--bm7-accent) 5%, var(--bm7-surface));
+  display:flex;
+  flex-direction:column;
+  gap:5px;
+  font-size:12px;
+  color:var(--bm7-ink);
+}
+.bm9-dl-webui-guide-head{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  flex-wrap:wrap;
+  font-weight:650;
+}
+.bm9-dl-webui-steps{
+  margin:2px 0 0;
+  padding-left:18px;
+  display:flex;
+  flex-direction:column;
+  gap:3px;
+  color:var(--bm7-ink-2);
+}
+
+/* 单集实时进度与多态标签 */
+.curator-dl-ep-local-tag.is-active{
+  background:color-mix(in srgb, var(--bm7-accent) 16%, transparent) !important;
+  color:var(--bm7-accent) !important;
+  border-color:color-mix(in srgb, var(--bm7-accent) 36%, transparent) !important;
+  font-variant-numeric:tabular-nums;
+}
+.curator-dl-ep-local-tag.is-warn{
+  background:color-mix(in srgb, var(--bm7-gold) 18%, transparent) !important;
+  color:var(--bm7-gold) !important;
+  border-color:color-mix(in srgb, var(--bm7-gold) 42%, transparent) !important;
+  font-variant-numeric:tabular-nums;
+}
+.curator-dl-ep-local-tag.is-err{
+  background:color-mix(in srgb, var(--bm7-live) 15%, transparent) !important;
+  color:var(--bm7-live) !important;
+  border-color:color-mix(in srgb, var(--bm7-live) 38%, transparent) !important;
+}
+.curator-dl-ep-local-tag.is-info{
+  background:color-mix(in srgb, var(--bm7-ink) 9%, transparent) !important;
+  color:var(--bm7-ink-2) !important;
+  border-color:var(--bm7-line) !important;
+}
+.bm9-dl-ep-live-box{
+  margin-top:4px;
+  display:flex;
+  flex-direction:column;
+  gap:3px;
+  min-width:0;
+}
+.bm9-dl-ep-progress-track{
+  width:100%;
+  max-width:340px;
+  height:4px;
+  border-radius:999px;
+  background:color-mix(in srgb, var(--bm7-ink) 10%, transparent);
+  overflow:hidden;
+}
+.bm9-dl-ep-progress-fill{
+  height:100%;
+  border-radius:999px;
+  background:var(--bm7-accent);
+  transition:width .28s ease;
+}
+.bm9-dl-ep-progress-fill.is-warn{ background:var(--bm7-gold); }
+.bm9-dl-ep-progress-fill.is-err{ background:var(--bm7-live); }
+.bm9-dl-ep-progress-fill.is-ok{ background:var(--bm7-ok); }
+.bm9-dl-ep-progress-fill.is-indeterminate{
+  width:38% !important;
+  animation:bm9DlIndet 1.4s ease-in-out infinite;
+}
+@keyframes bm9DlIndet{
+  0%{ transform:translateX(-110%); }
+  100%{ transform:translateX(280%); }
+}
+.bm9-dl-ep-live-detail{
+  font-size:12px;
+  color:var(--bm7-ink-2);
+  line-height:1.4;
+  font-variant-numeric:tabular-nums;
+}
+.bm9-dl-ep-live-detail.is-warn{ color:var(--bm7-gold); }
+.bm9-dl-ep-live-detail.is-err{ color:var(--bm7-live); }
+.bm9-dl-ep-live-detail.is-active{ color:var(--bm7-accent); font-weight:550; }
+.bm9-dl-telemetry-pill{
+  display:inline-flex;
+  align-items:center;
+  gap:5px;
+  padding:3px 9px;
+  border-radius:999px;
+  font-size:12px;
+  font-weight:600;
+  border:1px solid var(--bm7-line);
+  background:var(--bm7-surface);
+  color:var(--bm7-ink-2);
+}
+.bm9-dl-telemetry-pill.is-live{
+  border-color:color-mix(in srgb, var(--bm7-ok) 42%, transparent);
+  background:color-mix(in srgb, var(--bm7-ok) 12%, transparent);
+  color:var(--bm7-ok);
+}
+
 /* 严格双模式隔离：杜绝旧版响应式 !important 规则将专业模式栏泄漏到快速模式 */
 .curator-download-modal[data-dl-view-mode="quick"] .curator-dl-env-box,
 .curator-download-modal[data-dl-view-mode="quick"] .curator-dl-rss-check-box,
@@ -5829,7 +6379,165 @@ const DOWNLOAD_MODAL_V099_CSS = String.raw`
   display:none !important;
 }
 
+/* 圆润分阶段加载进度卡片（瞬时进入弹窗 + 平滑进度与三步节点） */
+.bm9-dl-loading-stage{
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  gap:14px;
+  padding:30px 24px 26px;
+  border-radius:16px;
+  border:1px solid var(--bm7-line, var(--background-modifier-border));
+  background:var(--bm7-surface, var(--background-secondary));
+  box-shadow:0 4px 18px color-mix(in srgb, var(--bm7-ink, #000) 4%, transparent);
+}
+.bm9-dl-load-head{
+  display:flex;
+  align-items:center;
+  gap:12px;
+  max-width:100%;
+}
+.bm9-dl-load-orb{
+  position:relative;
+  width:28px;
+  height:28px;
+  flex:0 0 28px;
+  border-radius:50%;
+  border:2.5px solid color-mix(in srgb, var(--bm7-accent, var(--interactive-accent)) 20%, transparent);
+  border-top-color:var(--bm7-accent, var(--interactive-accent));
+  border-right-color:color-mix(in srgb, var(--bm7-accent, var(--interactive-accent)) 65%, transparent);
+  animation:bm9-dl-orb-spin 0.92s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+.bm9-dl-load-orb::after{
+  content:"";
+  position:absolute;
+  inset:6px;
+  border-radius:50%;
+  background:color-mix(in srgb, var(--bm7-accent, var(--interactive-accent)) 18%, transparent);
+  animation:bm9-dl-orb-breathe 1.6s ease-in-out infinite;
+}
+@keyframes bm9-dl-orb-spin{
+  to{ transform:rotate(360deg); }
+}
+@keyframes bm9-dl-orb-breathe{
+  0%,100%{ transform:scale(0.82); opacity:0.55; }
+  50%{ transform:scale(1.12); opacity:1; }
+}
+[data-bm7-motion="off"] .bm9-dl-load-orb,
+[data-bm7-motion="off"] .bm9-dl-load-orb::after{
+  animation:none;
+}
+.bm9-dl-load-title-wrap{
+  display:flex;
+  flex-direction:column;
+  gap:2px;
+  min-width:0;
+}
+.bm9-dl-load-title{
+  font-size:14px;
+  font-weight:700;
+  color:var(--bm7-ink, var(--text-normal));
+  line-height:1.35;
+}
+.bm9-dl-load-sub{
+  font-size:12px;
+  color:var(--bm7-ink-2, var(--text-muted));
+}
+.bm9-dl-load-track-wrap{
+  width:min(440px, 100%);
+  display:flex;
+  align-items:center;
+  gap:10px;
+}
+.bm9-dl-load-track{
+  position:relative;
+  flex:1 1 auto;
+  height:8px;
+  border-radius:999px;
+  background:color-mix(in srgb, var(--bm7-ink, #000) 9%, transparent);
+  overflow:hidden;
+}
+.bm9-dl-load-fill{
+  position:relative;
+  height:100%;
+  border-radius:999px;
+  background:linear-gradient(90deg, color-mix(in srgb, var(--bm7-accent, var(--interactive-accent)) 84%, #fff), var(--bm7-accent, var(--interactive-accent)));
+  transition:width 0.42s cubic-bezier(0.22, 1, 0.36, 1);
+  overflow:hidden;
+}
+.bm9-dl-load-fill::after{
+  content:"";
+  position:absolute;
+  inset:0;
+  background:linear-gradient(90deg, transparent 0%, rgba(255,255,255,0.42) 50%, transparent 100%);
+  transform:translateX(-100%);
+  animation:bm9-dl-sheen 1.45s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+@keyframes bm9-dl-sheen{
+  to{ transform:translateX(120%); }
+}
+[data-bm7-motion="off"] .bm9-dl-load-fill::after{
+  animation:none;
+  display:none;
+}
+.bm9-dl-load-pct{
+  flex:0 0 auto;
+  min-width:34px;
+  text-align:right;
+  font-size:12px;
+  font-weight:700;
+  font-variant-numeric:tabular-nums;
+  color:var(--bm7-accent, var(--interactive-accent));
+}
+.bm9-dl-load-steps{
+  display:flex;
+  flex-wrap:wrap;
+  justify-content:center;
+  gap:8px;
+  max-width:100%;
+}
+.bm9-dl-load-step{
+  display:inline-flex;
+  align-items:center;
+  gap:6px;
+  padding:4px 11px;
+  border-radius:999px;
+  font-size:11.5px;
+  font-weight:550;
+  border:1px solid var(--bm7-line, var(--background-modifier-border));
+  background:var(--bm7-surface-2, var(--background-primary));
+  color:var(--bm7-ink-2, var(--text-muted));
+  transition:border-color 0.25s ease, background 0.25s ease, color 0.25s ease;
+}
+.bm9-dl-load-step-dot{
+  width:7px;
+  height:7px;
+  border-radius:50%;
+  background:var(--bm7-line-strong, rgba(128,128,128,0.45));
+  transition:background 0.25s ease, transform 0.25s ease;
+}
+.bm9-dl-load-step.is-active{
+  border-color:color-mix(in srgb, var(--bm7-accent, var(--interactive-accent)) 45%, var(--bm7-line));
+  color:var(--bm7-accent, var(--interactive-accent));
+  background:color-mix(in srgb, var(--bm7-accent, var(--interactive-accent)) 7%, var(--bm7-surface));
+}
+.bm9-dl-load-step.is-active .bm9-dl-load-step-dot{
+  background:var(--bm7-accent, var(--interactive-accent));
+  transform:scale(1.12);
+}
+.bm9-dl-load-step.is-done{
+  border-color:color-mix(in srgb, var(--bm7-ok, #2e9e62) 40%, var(--bm7-line));
+  color:var(--bm7-ok, #2e9e62);
+  background:color-mix(in srgb, var(--bm7-ok, #2e9e62) 8%, var(--bm7-surface));
+}
+.bm9-dl-load-step.is-done .bm9-dl-load-step-dot{
+  background:var(--bm7-ok, #2e9e62);
+}
+
 @media (max-width: 720px){
+  .bm9-dl-diag-grid{
+    grid-template-columns:minmax(0, 1fr);
+  }
   .modal.curator-download-modal-shell{
     width:calc(100vw - 16px) !important;
     max-width:calc(100vw - 16px) !important;
@@ -6023,6 +6731,302 @@ function resolveQuickPrimaryActionPlan({
   };
 }
 
+function formatRelativeAgoCn(tsMs, fallback = "尚未检查") {
+  const ts = Number(tsMs) || 0;
+  if (ts <= 0) return fallback;
+  const diffSec = Math.max(0, Math.round((Date.now() - ts) / 1000));
+  if (diffSec < 45) return "刚刚";
+  if (diffSec < 3600) return `${Math.max(1, Math.round(diffSec / 60))} 分钟前`;
+  if (diffSec < 86400) return `${Math.max(1, Math.round(diffSec / 3600))} 小时前`;
+  const days = Math.round(diffSec / 86400);
+  return `${days} 天前`;
+}
+
+function formatRelativeSoonCn(tsMs, fallback = "每 25 分钟自动检查") {
+  const ts = Number(tsMs) || 0;
+  if (ts <= 0) return fallback;
+  const diffSec = Math.round((ts - Date.now()) / 1000);
+  if (diffSec <= 30) return "即将检查";
+  if (diffSec < 3600) return `约 ${Math.max(1, Math.round(diffSec / 60))} 分钟后`;
+  return `约 ${Math.max(1, Math.round(diffSec / 3600))} 小时后`;
+}
+
+function formatByteSizeShort(bytes) {
+  const n = Number(bytes) || 0;
+  if (n <= 0) return "";
+  if (n < 1024 * 1024) return `${Math.max(1, Math.round(n / 1024))} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+/**
+ * 统一单集状态解析器（快速模式与专业模式共用 · 100% 诚实不虚构进度）：
+ * 优先级：本地已有（除非同 hash 正活跃洗版下载）> WebUI/Aria2 实时进度 > 本地未完成分片(.!qB/.aria2/.part) > BT_backup/推送账本 > 已看 > 待下载
+ */
+function resolveEpisodeLiveStatus(epItem, ctx = {}) {
+  const epNum = Number(epItem?.episode);
+  const hash = String(epItem?.infoHash || "").trim().toLowerCase();
+  const isMobileMode = Boolean(ctx.isMobileMode);
+  const localEpSet = ctx.localEpSet instanceof Set ? ctx.localEpSet : new Set();
+  const watchedEp = Number(ctx.watchedEp) || 0;
+  const isLocalDownloaded = Number.isFinite(epNum) && localEpSet.has(epNum);
+  const isAlreadyWatched = Number.isFinite(epNum) && epNum <= watchedEp;
+
+  if (isMobileMode) {
+    return {
+      kind: isAlreadyWatched ? "watched" : "pending",
+      tagText: isAlreadyWatched ? "已看" : "未看",
+      tagClass: isAlreadyWatched ? "is-ok" : "is-new",
+      rowClass: isAlreadyWatched ? "is-downloaded" : "is-missing",
+      progressPct: null,
+      indeterminate: false,
+      detailText: "",
+      detailTone: "",
+      liveTask: null
+    };
+  }
+
+  const liveByHash = ctx.liveByHash instanceof Map ? ctx.liveByHash : new Map();
+  const liveByEp = ctx.liveByEp instanceof Map ? ctx.liveByEp : new Map();
+  const exactLive = hash ? liveByHash.get(hash) || null : null;
+  const epLive = !exactLive && Number.isFinite(epNum) ? liveByEp.get(epNum) || null : null;
+  const liveTask = exactLive || epLive;
+  const isLiveTransferOngoing =
+    liveTask &&
+    liveTask.status !== "completed" &&
+    liveTask.status !== "unknown";
+
+  if (isLocalDownloaded && !(exactLive && isLiveTransferOngoing)) {
+    return {
+      kind: "local",
+      tagText: "本地已有",
+      tagClass: "is-ok",
+      rowClass: "is-downloaded",
+      progressPct: null,
+      indeterminate: false,
+      detailText: "",
+      detailTone: "",
+      liveTask: null
+    };
+  }
+
+  if (liveTask) {
+    const toneClassMap = {
+      active: "is-active",
+      warn: "is-warn",
+      err: "is-err",
+      ok: "is-ok",
+      info: "is-info"
+    };
+    const cls = toneClassMap[liveTask.tone] || "is-info";
+    const showBar =
+      liveTask.status === "downloading" ||
+      liveTask.status === "stalled" ||
+      liveTask.status === "paused" ||
+      liveTask.status === "queued" ||
+      liveTask.status === "metadata";
+    return {
+      kind: liveTask.status,
+      tagText: liveTask.label || "下载中",
+      tagClass: cls,
+      rowClass: liveTask.status === "completed" ? "is-downloaded" : "is-missing",
+      progressPct: showBar ? Math.max(0, Math.min(100, Number(liveTask.pct) || 0)) : null,
+      indeterminate: liveTask.status === "metadata",
+      detailText: liveTask.detail || "",
+      detailTone: cls,
+      liveTask
+    };
+  }
+
+  const incompleteByEp = ctx.incompleteByEp instanceof Map ? ctx.incompleteByEp : new Map();
+  const inc = Number.isFinite(epNum) ? incompleteByEp.get(epNum) || null : null;
+  if (inc) {
+    const expectedBytes = Number(epItem?.sizeBytes) || parseFileSizeToBytes(epItem?.size || "") || 0;
+    const sizeBytes = Number(inc.sizeBytes) || 0;
+    const staleMs = inc.mtimeMs > 0 ? Date.now() - inc.mtimeMs : 0;
+    const isStale = staleMs > 95 * 1000;
+    let pctEst = null;
+    let detail = "";
+    if (expectedBytes > 0 && sizeBytes > 0 && sizeBytes < expectedBytes * 0.99) {
+      pctEst = Math.max(1, Math.min(99, Math.round((sizeBytes / expectedBytes) * 100)));
+      detail = `本地分片已写入 ${formatByteSizeShort(sizeBytes)} / ${formatByteSizeShort(expectedBytes)}`;
+    } else if (sizeBytes > 0) {
+      detail = `本地未完成分片 (${formatByteSizeShort(sizeBytes)})`;
+    } else {
+      detail = "已创建本地下载分片，等待数据写入";
+    }
+    if (isStale) {
+      detail += " · 逾 1 分钟未变动，可能已暂停或卡种";
+    }
+    return {
+      kind: isStale ? "stalled_partial" : "downloading_partial",
+      tagText: isStale ? "分片停滞" : pctEst !== null ? `下载中 ~${pctEst}%` : "下载中",
+      tagClass: isStale ? "is-warn" : "is-active",
+      rowClass: "is-missing",
+      progressPct: pctEst,
+      indeterminate: !isStale && pctEst === null,
+      detailText: detail,
+      detailTone: isStale ? "is-warn" : "is-active",
+      liveTask: null
+    };
+  }
+
+  const qbBackupMap = ctx.qbBackupMap instanceof Map ? ctx.qbBackupMap : new Map();
+  const inQbBackup = Boolean(hash && qbBackupMap.has(hash));
+  const ledgerByHash = ctx.ledger?.byHash instanceof Map ? ctx.ledger.byHash : new Map();
+  const ledgerByEp = ctx.ledger?.byEpisode instanceof Map ? ctx.ledger.byEpisode : new Map();
+  const ledgerRec = (hash && ledgerByHash.get(hash)) || (Number.isFinite(epNum) && ledgerByEp.get(epNum)) || null;
+  const recentLedger = ledgerRec && Date.now() - (Number(ledgerRec.dispatchedAt) || 0) < 36 * 3600 * 1000 ? ledgerRec : null;
+
+  if (inQbBackup || recentLedger) {
+    const adapterMeta = downloaderAdapters.getDownloaderMeta(recentLedger?.adapterId || ctx.activeDlId || "qb_cli");
+    const ago = recentLedger?.dispatchedAt ? formatRelativeAgoCn(recentLedger.dispatchedAt, "") : "";
+    const detail = inQbBackup
+      ? `${ago ? `${ago}推送 · ` : ""}已在 qBittorrent 任务中（命令行模式无法读取实时网速与百分比）`
+      : `${ago ? `${ago}` : "近期"}已发送至 ${adapterMeta.shortName}（未开 WebUI 暂无法读取实时百分比）`;
+    return {
+      kind: "dispatched",
+      tagText: inQbBackup ? "已交给 qB" : "已推送",
+      tagClass: "is-info",
+      rowClass: "is-missing",
+      progressPct: null,
+      indeterminate: false,
+      detailText: detail,
+      detailTone: "is-info",
+      liveTask: null
+    };
+  }
+
+  if (isAlreadyWatched) {
+    return {
+      kind: "watched",
+      tagText: "已看",
+      tagClass: "is-ok",
+      rowClass: "is-downloaded",
+      progressPct: null,
+      indeterminate: false,
+      detailText: "",
+      detailTone: "",
+      liveTask: null
+    };
+  }
+
+  return {
+    kind: "pending",
+    tagText: "待下载",
+    tagClass: "is-new",
+    rowClass: "is-missing",
+    progressPct: null,
+    indeterminate: false,
+    detailText: "",
+    detailTone: "",
+    liveTask: null
+  };
+}
+
+/**
+ * 汇总自动追更健康结论与“为什么最新未看集尚未入库”的一句话人话解释
+ */
+function buildAutoFollowDiagnosisSummary({
+  follow,
+  item,
+  unwatchedMissing = [],
+  episodeStates = [],
+  telemetry = null,
+  activeDlId = "qb_cli"
+} = {}) {
+  const curState = String(item?.state || "").trim();
+  const stoppedByState = follow?.status === "active" && isAutoFollowStoppedWatchState(curState);
+  const liveActiveList = episodeStates.filter((s) => s.kind === "downloading" || s.kind === "downloading_partial" || s.kind === "metadata" || s.kind === "queued");
+  const stalledList = episodeStates.filter((s) => s.kind === "stalled" || s.kind === "stalled_partial" || s.kind === "paused" || s.kind === "error");
+  const dispatchedList = episodeStates.filter((s) => s.kind === "dispatched");
+  const trulyUntouchedMissing = unwatchedMissing.filter((ep) => {
+    const st = episodeStates.find((x) => x.epNum === Number(ep.episode));
+    return !st || st.kind === "pending";
+  });
+
+  const totalSpeed = liveActiveList.reduce((acc, s) => acc + (Number(s.liveTask?.dlSpeed) || 0), 0);
+  const lastCheckedAgo = formatRelativeAgoCn(follow?.lastCheckedAt, "尚未执行过后台检查");
+  const nextCheckStr = formatRelativeSoonCn(follow?.nextScheduledCheckAt, "每 25 分钟自动检查");
+
+  let tone = "ok";
+  let headline = "";
+  let sub = "";
+  let missingReason = "";
+
+  if (stalledList.length > 0) {
+    tone = stalledList.some((s) => s.kind === "error") ? "err" : "warn";
+    headline = `有 ${stalledList.length} 集下载停滞 / 暂停或异常`;
+    sub = stalledList[0].detailText || "点击对应剧集可重连节点或恢复下载";
+    missingReason = `客户端里已有 ${stalledList.length} 集任务处于无速度/暂停/异常状态，请检查种子健康度或切换其他字幕组。`;
+  } else if (liveActiveList.length > 0) {
+    tone = "active";
+    const speedPart = totalSpeed > 0 ? ` · 当前总速 ${downloaderAdapters.formatTransferSpeed(totalSpeed)}` : "";
+    headline = `正在下载 ${liveActiveList.length} 集${speedPart}`;
+    sub = follow?.status === "active" ? `上次追更检查：${lastCheckedAgo}` : "";
+    missingReason = "最新未看集已在下载中，完成后会自动翻转为「本地已有」。";
+  } else if (follow?.status === "active" && follow.lastError) {
+    tone = "err";
+    headline = `上次自动追更失败：${follow.lastError}`;
+    sub = `上次尝试：${lastCheckedAgo}`;
+    missingReason = `最近一次后台检查报错（${follow.lastError}），导致新集未能自动推送。`;
+  } else if (stoppedByState) {
+    tone = "warn";
+    headline = `自动追更已因「${curState}」状态自动挂起`;
+    sub = "改回「在看 / 想看」即恢复后台拉取";
+    missingReason = `当前作品状态为「${curState}」，插件为避免无用占盘已自动暂停后台下载。`;
+  } else if (follow?.status === "paused") {
+    tone = "warn";
+    headline = "自动追更当前处于暂停状态";
+    sub = `保留源：${follow.sourceLabel || "已绑定源"}`;
+    missingReason = "你已手动暂停这部番剧的自动追更，点恢复或手动点击下方下载即可。";
+  } else if (follow?.status === "active" && trulyUntouchedMissing.length > 0) {
+    tone = "warn";
+    const latestPubMs = Math.max(0, ...trulyUntouchedMissing.map((e) => Number(e.pubTimeMs) || 0));
+    const checkedBeforeRelease = Number(follow.lastCheckedAt) > 0 && latestPubMs > Number(follow.lastCheckedAt);
+    headline = `自动追更中，有 ${trulyUntouchedMissing.length} 集未看新集尚未推送`;
+    sub = `上次检查：${lastCheckedAgo} · 下次：${nextCheckStr}`;
+    if (!follow.lastCheckedAt) {
+      missingReason = "后台定时轮询尚未执行首次检查，点击右侧「立即检查并拉取」可马上推送，后续每 25 分钟自动核对。";
+    } else if (checkedBeforeRelease) {
+      const waitPhrase = nextCheckStr === "即将检查" ? "稍等片刻由后台自动拉取" : `等待 ${nextCheckStr} 自动拉取`;
+      missingReason = `这 ${trulyUntouchedMissing.length} 集是在上次检查（${lastCheckedAgo}）之后发布的，点击「立即检查并拉取」可马上开下，或${waitPhrase}。`;
+    } else if (follow.lastFilteredNote) {
+      missingReason = `${follow.lastFilteredNote}。若需下载可直接点下方按钮，或切到专业模式核对过滤规则。`;
+    } else {
+      missingReason = "可能因上次检查时该集尚未同步到订阅源，或此前投递记录已过期；点击「立即检查并拉取」即可立即核对推送。";
+    }
+  } else if (follow?.status === "active" && dispatchedList.length > 0) {
+    tone = "active";
+    headline = `已推送 ${dispatchedList.length} 集至下载器，等待完成落盘`;
+    sub = telemetry?.ok
+      ? "实时进度已连接"
+      : "当前为命令行直投模式，无法读取实时百分比";
+    missingReason =
+      activeDlId === "qb_cli" && !telemetry?.ok
+        ? "插件已把种子交给 qBittorrent，但命令行模式无法读回百分比与卡种状态；可在 qBittorrent 窗口查看，或开启本地 WebUI 解锁馆内实时进度。"
+        : "任务已交给下载器，完成后会自动翻转为「本地已有」。";
+  } else if (follow?.status === "active") {
+    tone = "ok";
+    headline = `自动追更运行正常 · 上次检查 ${lastCheckedAgo}`;
+    sub = `下次自动检查：${nextCheckStr}`;
+    missingReason = "当前已出的未看剧集均已入库或已看完。";
+  }
+
+  return {
+    tone,
+    headline,
+    sub,
+    missingReason,
+    lastCheckedAgo,
+    nextCheckStr,
+    trulyUntouchedMissingCount: trulyUntouchedMissing.length,
+    liveActiveCount: liveActiveList.length,
+    stalledCount: stalledList.length,
+    dispatchedCount: dispatchedList.length
+  };
+}
+
 /**
  * 打开「下载与自动追更」弹窗（单实例双模式：快速模式片源点映单 ⇄ 专业模式）
  */
@@ -6068,11 +7072,18 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
       this._searchSeq = 0;
       this._lastFocusRefreshTs = 0;
 
-      // v0.9.9 统一双模式状态与并发探测状态
+      // v0.9.9 统一双模式状态与并发探测状态（先读预热缓存实现零阻塞首帧直开）
       const initialPrefs = preferenceCascade.resolveAnimePreferences(plugin, item);
       this.viewMode = initialPrefs.effective.downloadUiMode === "pro" ? "pro" : "quick";
-      this.detectedDownloaders = [];
+      const cachedDlList = !this.isMobileMode ? downloaderAdapters.getCachedAllDownloaders(plugin) : null;
+      this.detectedDownloaders = Array.isArray(cachedDlList) ? cachedDlList : [];
       this.isDetectingDownloaders = false;
+      this._loadStages = {
+        client: this.isMobileMode || this.detectedDownloaders.length > 0,
+        live: this.isMobileMode,
+        search: false
+      };
+      this._loadStageEl = null;
       this.quickFacets = { lang: "", resolution: "", container: "" };
       this.quickStreamsExpanded = false;
       this.setupDraftDownloaderId = "";
@@ -6083,6 +7094,18 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
       this.setupDraftQbUser = String(plugin?.settings?.qbWebUiUsername || "");
       this.setupDraftQbPass = String(plugin?.settings?.qbWebUiPassword || "");
       this.setupTestResult = null;
+
+      // v1.0.1 实时下载进度与追更健康诊断状态
+      this.liveTelemetry = { ok: false, channel: "idle", webuiReachable: false, needsAuth: false, error: "", tasks: [] };
+      this.liveByHash = new Map();
+      this.liveByEp = new Map();
+      this.diagExpanded = false;
+      this.webuiGuideExpanded = false;
+      this._livePollTimer = null;
+      this._livePollBusy = false;
+      this._lastLiveSignature = "";
+      this._hadActiveTransfers = false;
+      this._lastKnownLocalCount = null;
 
       this._onWindowFocus = () => {
         if (!this.modalEl || !this.modalEl.isConnected || this.isMobileMode) return;
@@ -6137,12 +7160,64 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
           window.addEventListener("focus", this._onWindowFocus);
         }
       }
+      const willAutoSearch =
+        this.plugin.settings.enableComicatIntegration !== false && Boolean(this.broadKeyword || this.currentKeyword);
+      if (willAutoSearch) {
+        this.isLoading = true;
+      }
+      // 首帧纯同步轻量渲染（零子进程阻塞），立刻呈现弹窗与圆润加载进度条
       this.renderShell();
 
-      // 并发执行：后台探测本机下载工具 + 漫猫/蜜柑片源检索，互不阻塞
-      this.runConcurrentDownloaderDetection();
-      if (this.plugin.settings.enableComicatIntegration !== false && (this.broadKeyword || this.currentKeyword)) {
-        this.performSearch(this.currentKeyword || this.broadKeyword, { isInitial: true });
+      // 让浏览器先完成首帧绘制，再并发拉起后台探测、实时进度遥测与片源检索
+      const kickOffAsync = () => {
+        if (!this.modalEl || !this.modalEl.isConnected) return;
+        this.runConcurrentDownloaderDetection();
+        if (!this.isMobileMode) {
+          this.startLiveTelemetryLoop();
+        }
+        if (willAutoSearch) {
+          this.performSearch(this.currentKeyword || this.broadKeyword, { isInitial: true });
+        }
+      };
+      if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(() => kickOffAsync());
+      } else {
+        window.setTimeout(kickOffAsync, 0);
+      }
+    }
+
+    computeLoadingProgressState() {
+      const st = this._loadStages || { client: false, live: false, search: false };
+      let pct = 18;
+      if (st.client) pct += 26;
+      if (st.live) pct += 20;
+      if (st.search) pct = 100;
+      let subtitle = "正在并行准备客户端状态与番剧片源…";
+      if (!st.client) subtitle = "正在轻探测本机下载客户端与番剧目录…";
+      else if (!st.live && !this.isMobileMode) subtitle = "客户端就绪，正在同步实时进度与字幕组片源…";
+      else if (!st.search) subtitle = "正在拉取并整理各字幕组最新剧集列表…";
+      return { pct, subtitle, stages: st };
+    }
+
+    updateLoadingStageVisual() {
+      if (!this.isLoading || !this._loadStageEl || !this._loadStageEl.isConnected) return;
+      const { pct, subtitle, stages } = this.computeLoadingProgressState();
+      const fill = this._loadStageEl.querySelector(".bm9-dl-load-fill");
+      const pctEl = this._loadStageEl.querySelector(".bm9-dl-load-pct");
+      const subEl = this._loadStageEl.querySelector(".bm9-dl-load-sub");
+      if (fill) fill.style.width = `${pct}%`;
+      if (pctEl) pctEl.textContent = `${pct}%`;
+      if (subEl) subEl.textContent = subtitle;
+      const stepDefs = [
+        { key: "client", done: stages.client, active: !stages.client },
+        { key: "live", done: stages.live, active: stages.client && !stages.live },
+        { key: "search", done: stages.search, active: !stages.search }
+      ];
+      for (const sd of stepDefs) {
+        const el = this._loadStageEl.querySelector(`[data-load-step="${sd.key}"]`);
+        if (!el) continue;
+        el.classList.toggle("is-done", Boolean(sd.done));
+        el.classList.toggle("is-active", !sd.done && Boolean(sd.active));
       }
     }
 
@@ -6153,6 +7228,7 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
         const list = await downloaderAdapters.detectAllDownloaders(this.plugin, { probeNetwork: !this.isMobileMode });
         if (!this.modalEl || !this.modalEl.isConnected) return;
         this.detectedDownloaders = Array.isArray(list) ? list : [];
+        this._loadStages.client = true;
         if (!this.setupDraftDownloaderId) {
           const rec = this.detectedDownloaders.find((d) => d.recommended) || this.detectedDownloaders[0];
           this.setupDraftDownloaderId = rec ? rec.id : "magnet_copy";
@@ -6160,10 +7236,236 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
         this.renderQuickSetupCard();
         this.renderQuickEnvBar();
         if (this.viewMode === "pro") this.renderEnvStatus();
-        this.renderResultsMount();
+        this.updateLoadingStageVisual();
+        if (!this.isMobileMode) {
+          await this.refreshLiveTransfers({ forceProbe: true, silentRender: true });
+        }
+        this._loadStages.live = true;
+        this.renderFollowHealthStrip();
+        if (this.isLoading) {
+          this.updateLoadingStageVisual();
+        } else {
+          this.renderResultsMount();
+        }
       } catch (_) {
+        this._loadStages.client = true;
+        this._loadStages.live = true;
+        this.updateLoadingStageVisual();
       } finally {
         this.isDetectingDownloaders = false;
+      }
+    }
+
+    startLiveTelemetryLoop() {
+      this.stopLiveTelemetryLoop();
+      if (this.isMobileMode) return;
+      this.refreshLiveTransfers({ forceProbe: false }).catch(() => {});
+      this._livePollTimer = window.setInterval(() => {
+        if (!this.modalEl || !this.modalEl.isConnected) {
+          this.stopLiveTelemetryLoop();
+          return;
+        }
+        this.refreshLiveTransfers({ forceProbe: false }).catch(() => {});
+      }, 2800);
+    }
+
+    stopLiveTelemetryLoop() {
+      if (this._livePollTimer) {
+        clearInterval(this._livePollTimer);
+        this._livePollTimer = null;
+      }
+    }
+
+    getLocalFolderInspectSnapshot() {
+      const localEpSet = new Set();
+      const incompleteByEp = new Map();
+      let inspectRes = null;
+      if (!this.isMobileMode && this.item?.downloadPath && this.item.downloadPath !== "无") {
+        inspectRes = noteUtils.inspectLocalFolder(
+          this.item.downloadPath,
+          this.item.watchedEpisodes
+        );
+        if (inspectRes && !inspectRes.error) {
+          if (Array.isArray(inspectRes.videoFiles)) {
+            for (const vf of inspectRes.videoFiles) {
+              if (Number.isFinite(vf.episode)) localEpSet.add(Number(vf.episode));
+            }
+          }
+          const incList = Array.isArray(inspectRes.anomalies?.incompleteFiles)
+            ? inspectRes.anomalies.incompleteFiles
+            : [];
+          for (const inc of incList) {
+            if (Number.isFinite(inc?.episode)) {
+              const ep = Number(inc.episode);
+              const prev = incompleteByEp.get(ep);
+              if (!prev || (Number(inc.sizeBytes) || 0) > (Number(prev.sizeBytes) || 0)) {
+                incompleteByEp.set(ep, inc);
+              }
+            }
+          }
+        }
+      }
+      if (localEpSet.size > 0) {
+        const completedLocalEps = new Set();
+        for (const epN of localEpSet) {
+          const liveTk = this.liveByEp instanceof Map ? this.liveByEp.get(epN) : null;
+          const isStillActive =
+            liveTk && liveTk.status !== "completed" && liveTk.status !== "unknown";
+          if (!isStillActive) completedLocalEps.add(epN);
+        }
+        if (completedLocalEps.size > 0) {
+          pruneCompletedDispatchLedger(this.plugin, this.item, completedLocalEps);
+        }
+      }
+      return { localEpSet, incompleteByEp, inspectRes };
+    }
+
+    getActiveTransferEpisodeSet(statusCtx = null) {
+      const ctx = statusCtx || this.buildEpisodeStatusContext();
+      const activeSet = new Set();
+      for (const epItem of this.currentEpisodes || []) {
+        const st = resolveEpisodeLiveStatus(epItem, ctx);
+        if (
+          st.kind === "downloading" ||
+          st.kind === "metadata" ||
+          st.kind === "stalled" ||
+          st.kind === "paused" ||
+          st.kind === "downloading_partial" ||
+          st.kind === "stalled_partial"
+        ) {
+          const epN = Number(epItem?.episode);
+          if (Number.isFinite(epN) && epN > 0) activeSet.add(epN);
+        }
+      }
+      return activeSet;
+    }
+
+    buildEpisodeStatusContext(localSnap = null) {
+      const snap = localSnap || this.getLocalFolderInspectSnapshot();
+      const activeDlId = this.getActiveDownloaderId();
+      const ledger = !this.isMobileMode
+        ? getDownloadDispatchLedgerForAnime(this.plugin, this.item)
+        : { byHash: new Map(), byEpisode: new Map() };
+      const hashes = (this.currentEpisodes || [])
+        .map((e) => String(e?.infoHash || "").trim().toLowerCase())
+        .filter(Boolean);
+      const qbBackupMap =
+        !this.isMobileMode && !this.liveTelemetry?.ok && (activeDlId === "qb_cli" || activeDlId === "qb_webui")
+          ? detectQbBtBackupHashPresence(hashes)
+          : new Map();
+      return {
+        isMobileMode: this.isMobileMode,
+        localEpSet: snap.localEpSet,
+        incompleteByEp: snap.incompleteByEp,
+        watchedEp: Number(this.item?.watchedEpisodes) || 0,
+        liveByHash: this.liveByHash,
+        liveByEp: this.liveByEp,
+        ledger,
+        qbBackupMap,
+        activeDlId
+      };
+    }
+
+    async refreshLiveTransfers({ forceProbe = false, silentRender = false } = {}) {
+      if (this.isMobileMode || this._livePollBusy) return;
+      if (!this.modalEl || !this.modalEl.isConnected) return;
+      this._livePollBusy = true;
+      try {
+        const activeDlId = this.getActiveDownloaderId();
+        const res = await downloaderAdapters.queryLiveDownloadTasks(this.plugin, {
+          adapterId: activeDlId,
+          item: this.item,
+          detectedList: this.detectedDownloaders,
+          forceProbe
+        });
+        if (!this.modalEl || !this.modalEl.isConnected) return;
+        this.liveTelemetry = res || { ok: false, channel: "idle", tasks: [] };
+
+        const nextByHash = new Map();
+        const nextByEp = new Map();
+        const itemNormSave = normalizeSubSavePathKey(
+          this.getResolvedPrefs()?.effective?.saveFolder || this.item?.downloadPath || ""
+        );
+        const tasks = Array.isArray(res?.tasks) ? res.tasks : [];
+        let ongoingForThisAnime = 0;
+
+        for (const t of tasks) {
+          if (!t) continue;
+          const h = String(t.hash || "").trim().toLowerCase();
+          if (h) nextByHash.set(h, t);
+          const taskNormSave = normalizeSubSavePathKey(t.savePath);
+          const sameFolder =
+            Boolean(itemNormSave && itemNormSave !== "无" && taskNormSave && (taskNormSave === itemNormSave || taskNormSave.startsWith(`${itemNormSave}/`)));
+          if (sameFolder) {
+            const epMeta = parseEpisodeAndVersionFromTitle(t.name || "", { animeName: this.item?.name || "" });
+            if (epMeta && Number.isFinite(Number(epMeta.episode)) && Number(epMeta.episode) > 0) {
+              const epN = Number(epMeta.episode);
+              const prev = nextByEp.get(epN);
+              if (!prev || (t.status !== "completed" && prev.status === "completed") || t.progress > prev.progress) {
+                nextByEp.set(epN, t);
+              }
+            }
+            if (t.status !== "completed" && t.status !== "unknown") ongoingForThisAnime++;
+          }
+        }
+        this.liveByHash = nextByHash;
+        this.liveByEp = nextByEp;
+        if (this._loadStages) {
+          this._loadStages.live = true;
+          if (this.isLoading) this.updateLoadingStageVisual();
+        }
+
+        // 核对本地目录是否出现新下完的剧集或分片变化
+        const localSnap = this.getLocalFolderInspectSnapshot();
+        const curLocalCount = localSnap.localEpSet.size;
+        const localCountIncreased =
+          this._lastKnownLocalCount !== null && curLocalCount > this._lastKnownLocalCount;
+        this._lastKnownLocalCount = curLocalCount;
+
+        const sigParts = [
+          res?.ok ? `ok:${res.channel}` : `no:${res?.channel || ""}`,
+          `loc:${curLocalCount}`,
+          `inc:${Array.from(localSnap.incompleteByEp.entries()).map(([e, f]) => `${e}:${f.sizeBytes}`).join(",")}`
+        ];
+        for (const epItem of this.currentEpisodes || []) {
+          const h = String(epItem?.infoHash || "").trim().toLowerCase();
+          const epN = Number(epItem?.episode);
+          const tk = (h && nextByHash.get(h)) || (Number.isFinite(epN) && nextByEp.get(epN)) || null;
+          if (tk) {
+            sigParts.push(`${epN}:${tk.status}:${tk.pct}:${Math.round((tk.dlSpeed || 0) / 10240)}:${tk.seeds}`);
+            if (tk.status !== "completed" && tk.status !== "unknown") ongoingForThisAnime++;
+          }
+        }
+        const sig = sigParts.join("|");
+        const completedTransition = (this._hadActiveTransfers && ongoingForThisAnime === 0) || localCountIncreased;
+        this._hadActiveTransfers = ongoingForThisAnime > 0 || localSnap.incompleteByEp.size > 0;
+
+        if (!silentRender) {
+          if (completedTransition) {
+            if (this.item?.file && typeof this.plugin?.checkOneLocalStatus === "function") {
+              await this.plugin.checkOneLocalStatus(this.item.file).catch(() => {});
+            }
+            if (typeof this.plugin?.refreshOpenDashboardViews === "function") {
+              this.plugin.refreshOpenDashboardViews().catch(() => {});
+            }
+          }
+          if (sig !== this._lastLiveSignature || forceProbe) {
+            this._lastLiveSignature = sig;
+            const prevScroll = this.contentEl ? this.contentEl.scrollTop : 0;
+            this.renderFollowHealthStrip();
+            if (!this.isLoading && (this.currentEpisodes.length > 0 || this.broadStreams.length > 0)) {
+              this.renderResultsMount();
+            }
+            if (this.contentEl) {
+              this.contentEl.scrollTop = prevScroll;
+            }
+          }
+        } else {
+          this._lastLiveSignature = sig;
+        }
+      } catch (_) {
+      } finally {
+        this._livePollBusy = false;
       }
     }
 
@@ -6174,6 +7476,7 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
       this.syncModeVisibility();
       this.renderQuickSetupCard();
       this.renderQuickEnvBar();
+      this.renderFollowHealthStrip();
       if (this.viewMode === "pro") {
         this.renderEnvStatus();
         this.renderAutoFollowBar();
@@ -6207,6 +7510,7 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
 
     onClose() {
       this._searchSeq += 1;
+      this.stopLiveTelemetryLoop();
       if (this.plugin && this.plugin._activeDownloadModal === this) {
         this.plugin._activeDownloadModal = null;
       }
@@ -6268,6 +7572,11 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
         this.renderHeaderMeta();
         this.renderQuickSetupCard();
         this.renderQuickEnvBar();
+        if (!this.isMobileMode) {
+          downloaderAdapters.resetQbWebUiProbeCache();
+          await this.refreshLiveTransfers({ forceProbe: true, silentRender: true });
+        }
+        this.renderFollowHealthStrip();
         if (this.viewMode === "pro") {
           this.renderEnvStatus();
           this.renderAutoFollowBar();
@@ -6457,7 +7766,7 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
         await this.refreshAllStates({ showNotice: true });
       };
 
-      // 1.5 首航 3 秒定调卡（仅桌面端首次未完成时温和展开一次）
+      // 1.5 首航 3 秒定调卡（仅桌面端真正零配置首次使用时温和展开一次）
       this.quickSetupBox = contentEl.createDiv("bm9-dl-setup-host");
       this.renderQuickSetupCard();
 
@@ -6465,13 +7774,23 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
       this.quickEnvBox = contentEl.createDiv("bm9-dl-env-host");
       this.renderQuickEnvBar();
 
-      // 2. 专业模式：本地文件夹与下载器环境卡片
+      // 1.9 自动追更健康状态与实时下载进度诊断条（首次加载时延后一帧避免首帧磁盘扫描）
+      this.followHealthBox = contentEl.createDiv("bm9-dl-health-host");
+      if (!this.isLoading) {
+        this.renderFollowHealthStrip();
+      }
+
+      // 2. 专业模式：本地文件夹与下载器环境卡片（快速模式下惰性跳过，切换专业模式时再渲染）
       this.envBox = contentEl.createDiv("curator-dl-env-box");
-      this.renderEnvStatus();
+      if (this.viewMode === "pro") {
+        this.renderEnvStatus();
+      }
 
       // 2.5 专业模式：自动追更状态与控制栏
       this.autoFollowBox = contentEl.createDiv("curator-dl-rss-check-box");
-      this.renderAutoFollowBar();
+      if (this.viewMode === "pro") {
+        this.renderAutoFollowBar();
+      }
 
       // 3. 专业模式：搜索与快捷跳转控制栏
       const searchBox = contentEl.createDiv("curator-dl-search-box");
@@ -6559,6 +7878,21 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
     renderQuickSetupCard() {
       if (!this.quickSetupBox) return;
       this.quickSetupBox.empty();
+      if (!this.isMobileMode && this.plugin?.settings && this.plugin.settings.downloadQuickSetupCompleted !== true) {
+        const subMap = ensurePluginRssSubMap(this.plugin);
+        const hasSubs = Object.values(subMap).some((s) => s && typeof s === "object" && s.rssUrl);
+        const hasExistingSetup =
+          hasSubs ||
+          Boolean(
+            String(this.plugin.settings.localAnimeRoot || "").trim() &&
+              this.plugin.settings.defaultDownloaderId &&
+              this.plugin.settings.defaultDownloaderId !== "auto"
+          );
+        if (hasExistingSetup) {
+          this.plugin.settings.downloadQuickSetupCompleted = true;
+          this.plugin.saveSettings?.().catch(() => {});
+        }
+      }
       if (this.isMobileMode || this.plugin?.settings?.downloadQuickSetupCompleted === true) {
         this.quickSetupBox.style.display = "none";
         return;
@@ -6878,6 +8212,294 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
         };
       } else {
         overrideBtn.createSpan({ text: "继承全局" });
+      }
+    }
+
+    renderFollowHealthStrip() {
+      if (!this.followHealthBox) return;
+      this.followHealthBox.empty();
+      if (this.isMobileMode) {
+        this.followHealthBox.style.display = "none";
+        return;
+      }
+
+      const follow = getAnimeAutoFollowState(this.plugin, this.item);
+      const localSnap = this.getLocalFolderInspectSnapshot();
+      const statusCtx = this.buildEpisodeStatusContext(localSnap);
+      const watchedEp = Number(this.item?.watchedEpisodes) || 0;
+      const episodeStates = (this.currentEpisodes || []).map((epItem) => ({
+        epNum: Number(epItem.episode),
+        ...resolveEpisodeLiveStatus(epItem, statusCtx)
+      }));
+      const unwatchedMissing = (this.currentEpisodes || []).filter(
+        (ep) => !localSnap.localEpSet.has(Number(ep.episode)) && Number(ep.episode) > watchedEp
+      );
+      const hasOngoingOrDispatched = episodeStates.some(
+        (s) =>
+          s.kind === "downloading" ||
+          s.kind === "downloading_partial" ||
+          s.kind === "metadata" ||
+          s.kind === "queued" ||
+          s.kind === "stalled" ||
+          s.kind === "stalled_partial" ||
+          s.kind === "paused" ||
+          s.kind === "error" ||
+          s.kind === "dispatched"
+      );
+
+      if (follow.status === "none" && !hasOngoingOrDispatched) {
+        this.followHealthBox.style.display = "none";
+        return;
+      }
+      this.followHealthBox.style.display = "";
+
+      const activeDlId = this.getActiveDownloaderId();
+      const diag = buildAutoFollowDiagnosisSummary({
+        follow,
+        item: this.item,
+        unwatchedMissing,
+        episodeStates,
+        telemetry: this.liveTelemetry,
+        activeDlId
+      });
+
+      const bar = this.followHealthBox.createDiv(`bm9-dl-health-bar is-${diag.tone}`);
+      bar.dataset.dlUi = "follow-health-bar";
+
+      const row = bar.createDiv("bm9-dl-health-row");
+      const main = row.createDiv("bm9-dl-health-main");
+      main.createSpan({ cls: "bm9-dl-health-dot" });
+      const txtWrap = main.createDiv("bm9-dl-health-text");
+      txtWrap.createSpan({ cls: "bm9-dl-health-headline", text: diag.headline || "自动追更与下载状态" });
+      if (diag.sub) {
+        txtWrap.createSpan({ cls: "bm9-dl-health-sub", text: diag.sub });
+      }
+
+      const actions = row.createDiv("bm9-dl-health-actions");
+      if (follow.status === "active" && (diag.trulyUntouchedMissingCount > 0 || follow.lastError)) {
+        const pullNowBtn = actions.createEl("button", {
+          cls: "curator-dl-mini-btn is-primary",
+          text: "立即检查并拉取"
+        });
+        pullNowBtn.dataset.dlAction = "health-poll-now";
+        pullNowBtn.onclick = async () => {
+          pullNowBtn.disabled = true;
+          pullNowBtn.textContent = "检查中…";
+          try {
+            const r = await pollSinglePluginRssSubscription(this.plugin, this.item);
+            if (NoticeClass) {
+              if (r.errorCount > 0 && r.lastError) {
+                new NoticeClass(`检查未完成：${r.lastError}`, 5000);
+              } else if (r.dispatched > 0) {
+                new NoticeClass(`已发现并推送 ${r.dispatched} 集新更新至下载器`, 4000);
+              } else {
+                new NoticeClass("已核对锁定源，当前暂无未推送的新集", 3400);
+              }
+            }
+          } finally {
+            await this.refreshAllStates({ showNotice: false });
+          }
+        };
+      }
+
+      const diagBtn = actions.createEl("button", {
+        cls: `curator-dl-mini-btn ${this.diagExpanded ? "is-accent" : "is-subtle"}`,
+        text: this.diagExpanded ? "收起诊断 ▴" : "追更与进度诊断 ▾"
+      });
+      diagBtn.dataset.dlAction = "toggle-follow-diag";
+      diagBtn.onclick = () => {
+        this.diagExpanded = !this.diagExpanded;
+        this.renderFollowHealthStrip();
+      };
+
+      if (!this.diagExpanded) return;
+
+      const drawer = bar.createDiv("bm9-dl-diag-drawer");
+      drawer.dataset.dlUi = "follow-diag-drawer";
+
+      if (diag.missingReason) {
+        const reasonBox = drawer.createDiv("bm9-dl-diag-reason");
+        reasonBox.createSpan({ text: `当前结论：${diag.missingReason}` });
+      }
+
+      const grid = drawer.createDiv("bm9-dl-diag-grid");
+      const addKV = (k, v, cls = "") => {
+        const cell = grid.createDiv("bm9-dl-diag-item");
+        cell.createDiv({ cls: "bm9-dl-diag-k", text: k });
+        cell.createDiv({ cls: `bm9-dl-diag-v ${cls}`.trim(), text: v });
+      };
+
+      if (follow.status !== "none") {
+        addKV(
+          "后台自动检查",
+          follow.status === "paused"
+            ? "已手动暂停"
+            : `运行中（启动后 + 每 25 分钟）· 下次：${diag.nextCheckStr}`
+        );
+        const isAgedCheck =
+          !follow.lastCheckedAt || Date.now() - Number(follow.lastCheckedAt) > 2 * 3600 * 1000;
+        const isStaleCheck =
+          !follow.lastCheckedAt || (diag.trulyUntouchedMissingCount > 0 && isAgedCheck);
+        addKV(
+          "上次检查与结果",
+          follow.lastError
+            ? `${diag.lastCheckedAgo} · 失败：${follow.lastError}`
+            : follow.lastDispatchedAt && follow.lastDispatchedEpisodes?.length > 0
+            ? `${diag.lastCheckedAgo} · 最近推送 EP${follow.lastDispatchedEpisodes.map((n) => String(n).padStart(2, "0")).join("/")}`
+            : isStaleCheck
+            ? `${diag.lastCheckedAgo} · 尚未复查最新集`
+            : `${diag.lastCheckedAgo} · ${follow.lastFilteredNote || (isAgedCheck ? "已核对" : "正常")}`,
+          follow.lastError ? "is-err" : isStaleCheck ? "is-warn" : isAgedCheck ? "" : "is-ok"
+        );
+        addKV("锁定追更源", follow.sourceLabel || follow.keyword || "已绑定源");
+        addKV(
+          "排除过滤词",
+          follow.mustNotContain ? follow.mustNotContain : "无排除词"
+        );
+      }
+
+      const telOk = Boolean(this.liveTelemetry?.ok);
+      const telLabel = telOk
+        ? this.liveTelemetry.channel === "aria2_rpc"
+          ? "已连通 Motrix / Aria2 RPC（实时同步百分比与网速）"
+          : "已连通 qBittorrent 本地 WebUI（实时同步百分比、网速与卡种诊断）"
+        : this.liveTelemetry?.needsAuth
+        ? "检测到 qB WebUI，但需要登录验证（或勾选对本地主机跳过验证）"
+        : activeDlId === "qb_cli"
+        ? "当前为 qB 命令行直投模式（仅能感知本地分片，无法读取实时百分比与卡种）"
+        : activeDlId === "qb_webui" || activeDlId === "aria2_rpc"
+        ? `暂未连通：${this.liveTelemetry?.error || "请确认客户端已开启接口"}`
+        : "当前下载方式不支持读取实时下载进度";
+      addKV("实时进度通道", telLabel, telOk ? "is-ok" : this.liveTelemetry?.needsAuth ? "is-warn" : "");
+
+      const diagFoot = drawer.createDiv("bm9-dl-action-btns");
+      if (follow.totalRuleCount > 0 && this.viewMode !== "pro") {
+        const mgrBtn = diagFoot.createEl("button", {
+          cls: "curator-dl-mini-btn",
+          text: `管理全部追更 (${follow.totalActiveCount})`
+        });
+        mgrBtn.onclick = () => {
+          openAllRssSubscriptionsManagerModal(this.plugin, () => {
+            this.refreshAllStates({ showNotice: false });
+          });
+        };
+      }
+      if (!telOk && (activeDlId === "qb_cli" || activeDlId === "qb_webui")) {
+        const probeBtn = diagFoot.createEl("button", {
+          cls: "curator-dl-mini-btn",
+          text: "重新探测 qB WebUI"
+        });
+        probeBtn.onclick = async () => {
+          probeBtn.disabled = true;
+          probeBtn.textContent = "探测中…";
+          downloaderAdapters.resetQbWebUiProbeCache();
+          await this.refreshLiveTransfers({ forceProbe: true, silentRender: true });
+          this.renderFollowHealthStrip();
+          this.renderResultsMount();
+          if (NoticeClass) {
+            new NoticeClass(
+              this.liveTelemetry?.ok
+                ? "已连通 qBittorrent 本地 WebUI，实时进度与卡种诊断已自动开启"
+                : this.liveTelemetry?.needsAuth
+                ? "已发现 qB WebUI，请在 qBittorrent 勾选「对本地主机上的客户端跳过身份验证」或填写账号密码"
+                : "暂未探测到本机 qBittorrent WebUI（默认端口 8080）",
+              4200
+            );
+          }
+        };
+        const guideBtn = diagFoot.createEl("button", {
+          cls: "curator-dl-mini-btn is-subtle",
+          text: this.webuiGuideExpanded ? "收起开启步骤 ▴" : "开启 qB 实时进度（2 步）▾"
+        });
+        guideBtn.onclick = () => {
+          this.webuiGuideExpanded = !this.webuiGuideExpanded;
+          this.renderFollowHealthStrip();
+        };
+      }
+
+      if (this.webuiGuideExpanded && !telOk && (activeDlId === "qb_cli" || activeDlId === "qb_webui")) {
+        const guide = drawer.createDiv("bm9-dl-webui-guide");
+        const gHead = guide.createDiv("bm9-dl-webui-guide-head");
+        gHead.createSpan({ text: "在 qBittorrent 中开启本地 WebUI（开完后保持现有下载方式即可自动读取进度）" });
+        const ol = guide.createEl("ol", { cls: "bm9-dl-webui-steps" });
+        ol.createEl("li", {
+          text: "在 qBittorrent 顶部菜单点击「工具 -> 选项」（部分版本为「工具 -> 设置 -> 选项」），左侧切到「Web UI」，勾选「Web 用户界面（远程控制）」（保持默认端口 8080）。"
+        });
+        ol.createEl("li", {
+          text: "在下方「验证」栏设置一个 6 位以上的密码（qB 强制要求），同时勾选「对本地主机上的客户端跳过身份验证」并点「确定」保存；再点上方「重新探测 qB WebUI」，本机无需在插件填密码即可自动连通。"
+        });
+      }
+    }
+
+    renderEpisodeLiveRowControls(actCol, epStatus) {
+      const tk = epStatus?.liveTask;
+      if (!tk || (!tk.canPause && !tk.canResume && !tk.canReannounce)) return;
+      const runCtl = async (btn, action, okMsg) => {
+        btn.disabled = true;
+        const r = await downloaderAdapters.controlLiveDownloadTask(
+          this.plugin,
+          tk.channel,
+          tk.id,
+          action
+        );
+        btn.disabled = false;
+        if (NoticeClass) {
+          new NoticeClass(r.ok ? okMsg : `操作失败：${r.error || "请检查客户端连接"}`, 3200);
+        }
+        await this.refreshLiveTransfers({ forceProbe: false, silentRender: false });
+      };
+      if (tk.canReannounce && (tk.status === "stalled" || tk.status === "metadata")) {
+        const reBtn = actCol.createEl("button", {
+          cls: "curator-dl-mini-btn is-accent",
+          text: "重连节点"
+        });
+        reBtn.title = "通知下载器立即向 Tracker 重新请求做种节点";
+        reBtn.onclick = () => runCtl(reBtn, "reannounce", "已通知 qBittorrent 重新连接 Tracker 节点");
+      }
+      if (tk.canResume) {
+        const resBtn = actCol.createEl("button", {
+          cls: "curator-dl-mini-btn is-primary",
+          text: "继续"
+        });
+        resBtn.onclick = () => runCtl(resBtn, "resume", "已恢复下载任务");
+      } else if (tk.canPause) {
+        const pBtn = actCol.createEl("button", {
+          cls: "curator-dl-mini-btn is-subtle",
+          text: "暂停"
+        });
+        pBtn.onclick = () => runCtl(pBtn, "pause", "已暂停该集下载");
+      }
+    }
+
+    appendEpisodeLiveProgressBlock(infoCol, epStatus) {
+      if (!epStatus) return;
+      const hasBar = epStatus.progressPct !== null || epStatus.indeterminate;
+      const hasDetail = Boolean(epStatus.detailText);
+      if (!hasBar && !hasDetail) return;
+
+      const box = infoCol.createDiv("bm9-dl-ep-live-box");
+      if (hasBar) {
+        const track = box.createDiv("bm9-dl-ep-progress-track");
+        const fill = track.createDiv(
+          `bm9-dl-ep-progress-fill ${
+            epStatus.tagClass === "is-warn"
+              ? "is-warn"
+              : epStatus.tagClass === "is-err"
+              ? "is-err"
+              : epStatus.tagClass === "is-ok"
+              ? "is-ok"
+              : ""
+          } ${epStatus.indeterminate ? "is-indeterminate" : ""}`.trim()
+        );
+        if (!epStatus.indeterminate) {
+          fill.style.width = `${Math.max(2, Math.min(100, Number(epStatus.progressPct) || 0))}%`;
+        }
+      }
+      if (hasDetail) {
+        box.createDiv({
+          cls: `bm9-dl-ep-live-detail ${epStatus.detailTone || ""}`.trim(),
+          text: epStatus.detailText
+        });
       }
     }
 
@@ -7494,7 +9116,7 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
         const t3Actions = qbCol.createDiv("curator-dl-env-actions");
         appendSwitchDownloaderBtn(t3Actions);
       } else {
-        const qbStatus = detectQbittorrentStatus(this.plugin);
+        const qbStatus = downloaderAdapters.getCachedQbittorrentCliStatus(this.plugin);
         if (!qbStatus.enabled) {
           qbHeader.createSpan({ cls: "curator-dl-status-dot is-muted" });
           qbHeader.createSpan({
@@ -7671,11 +9293,13 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
             const res = await pollSinglePluginRssSubscription(this.plugin, this.item);
             if (NoticeClass) {
               if (res.qbNotReady) {
-                new NoticeClass("尚未检测到已启用的 qBittorrent 客户端，请先确认安装与启用状态", 4000);
+                new NoticeClass("尚未检测到已启用的 qBittorrent 客户端，请先确认安装与启用状态", 4200);
+              } else if (res.errorCount > 0 && res.lastError) {
+                new NoticeClass(`检查《${this.item?.name}》失败：${res.lastError}`, 5200);
               } else if (res.dispatched > 0) {
-                new NoticeClass(`已发现并推送《${this.item?.name}》的 ${res.dispatched} 集新更新至 qBittorrent`, 4000);
+                new NoticeClass(`已发现并推送《${this.item?.name}》的 ${res.dispatched} 集新更新至下载器`, 4000);
               } else {
-                new NoticeClass(`已检查《${this.item?.name}》锁定源，当前暂无未下载的新集`, 3200);
+                new NoticeClass(`已检查《${this.item?.name}》锁定源，当前暂无未推送的新集`, 3200);
               }
             }
           } finally {
@@ -7880,9 +9504,17 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
       }
 
       this.renderAutoFollowBar();
+      const wasAlreadyShowingLoader = Boolean(this.isLoading && this._loadStageEl && this._loadStageEl.isConnected);
       this.isLoading = true;
+      if (this._loadStages) this._loadStages.search = false;
       this.errorMessage = "";
-      this.renderResultsMount();
+      if (wasAlreadyShowingLoader) {
+        const titleNode = this._loadStageEl.querySelector(".bm9-dl-load-title");
+        if (titleNode) titleNode.textContent = `正在加载「${this.currentKeyword || this.item?.name || "当前番剧"}」的片源与下载状态`;
+        this.updateLoadingStageVisual();
+      } else {
+        this.renderResultsMount();
+      }
 
       try {
         const fetchTargetKw =
@@ -7949,8 +9581,10 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
         this.currentDedupInfo = null;
       } finally {
         if (this.modalEl && this.modalEl.isConnected && this._searchSeq === seq) {
+          if (this._loadStages) this._loadStages.search = true;
           this.isLoading = false;
           this.renderAutoFollowBar();
+          this.renderFollowHealthStrip();
           this.renderResultsMount();
         }
       }
@@ -7979,82 +9613,115 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
       }
     }
 
-    renderDownloadActionButtons(actCol, targetItem, { actionLabel, isPack = false, qbStatus, compactQuick = false }) {
+    renderDownloadActionButtons(actCol, targetItem, { actionLabel, isPack = false, qbStatus, compactQuick = false, epStatus = null }) {
       const activeDlId = this.getActiveDownloaderId();
       const dlMeta = downloaderAdapters.getDownloaderMeta(activeDlId);
       const copySpec = downloaderAdapters.getDownloaderActionCopy(activeDlId, { isPack, count: 1 });
+      const liveKind = epStatus?.kind || "";
+      const hasLiveOngoingControl =
+        !isPack &&
+        (liveKind === "downloading" ||
+          liveKind === "metadata" ||
+          liveKind === "queued" ||
+          liveKind === "stalled" ||
+          liveKind === "paused" ||
+          liveKind === "downloading_partial" ||
+          liveKind === "stalled_partial");
+      const primarySingleLabel =
+        !isPack && (liveKind === "error" || liveKind === "dispatched")
+          ? dlMeta.tier === 1
+            ? "重新投递"
+            : copySpec.singleLabel
+          : copySpec.singleLabel;
 
-      // 主操作钮（严格对应当前下载器档位诚实文案）
-      if (dlMeta.tier === 1 && (activeDlId !== "qb_cli" || (qbStatus && qbStatus.enabled && qbStatus.installed))) {
-        const primaryBtn = actCol.createEl("button", {
-          cls: "curator-dl-mini-btn is-primary"
-        });
-        v07Core.setBtnIconLabel(primaryBtn, "download", copySpec.singleLabel, 13);
-        primaryBtn.title = copySpec.hint;
-        primaryBtn.onclick = async () => {
-          primaryBtn.disabled = true;
-          const res = await dispatchDownloadForAnime(this.plugin, this.item, [targetItem], {
-            adapterId: activeDlId,
-            detectedList: this.detectedDownloaders
+      // 主操作钮（已在客户端活跃下载/暂停/卡种时隐藏重复「直连下载」与重复「复制磁力」，收敛为单行精准控键）
+      if (!hasLiveOngoingControl) {
+        if (
+          dlMeta.tier === 1 &&
+          (activeDlId !== "qb_cli" || (qbStatus && qbStatus.enabled && qbStatus.installed))
+        ) {
+          const primaryBtn = actCol.createEl("button", {
+            cls: `curator-dl-mini-btn ${liveKind === "dispatched" ? "" : "is-primary"}`.trim()
           });
-          primaryBtn.disabled = false;
-          if (NoticeClass) {
-            new NoticeClass(
-              res.ok ? res.userNotice || `已发送《${this.item.name}》${actionLabel}` : `发送失败：${res.reason || "未知原因"}`,
-              res.ok ? 3800 : 5000
-            );
-          }
-          if (this.viewMode === "pro") this.renderEnvStatus();
-          else this.renderQuickEnvBar();
-        };
-      } else if (dlMeta.tier === 2 && !this.isMobileMode) {
-        const launchBtn = actCol.createEl("button", {
-          cls: "curator-dl-mini-btn is-primary"
-        });
-        v07Core.setBtnIconLabel(launchBtn, "magnet", copySpec.singleLabel, 13);
-        launchBtn.title = copySpec.hint;
-        launchBtn.onclick = async () => {
-          launchBtn.disabled = true;
-          const res = await dispatchDownloadForAnime(this.plugin, this.item, [targetItem], {
-            adapterId: activeDlId,
-            detectedList: this.detectedDownloaders
-          });
-          launchBtn.disabled = false;
-          if (NoticeClass) {
-            new NoticeClass(
-              res.ok ? res.userNotice : `唤起失败：${res.reason || "未知原因"}`,
-              4800
-            );
-          }
-          if (this.viewMode === "pro") this.renderEnvStatus();
-          else this.renderQuickEnvBar();
-        };
-      } else if (targetItem.magnetUrl) {
-        const copyMagBtn = actCol.createEl("button", {
-          cls: "curator-dl-mini-btn is-primary"
-        });
-        v07Core.setBtnIconLabel(copyMagBtn, "copy", "复制磁力", 13);
-        copyMagBtn.title = copySpec.hint;
-        copyMagBtn.onclick = async () => {
-          const res = await dispatchDownloadForAnime(this.plugin, this.item, [targetItem], {
-            adapterId: "magnet_copy"
-          });
-          if (NoticeClass) {
-            new NoticeClass(res.ok ? res.userNotice : "复制失败，请稍后重试", 3600);
-          }
-        };
-
-        if (this.isMobileMode) {
-          const launchAppBtn = actCol.createEl("button", {
-            cls: "curator-dl-mini-btn is-accent"
-          });
-          v07Core.setBtnIconLabel(launchAppBtn, "magnet", "唤起 App", 13);
-          launchAppBtn.onclick = () => {
-            launchMagnetCrossPlatform(buildCompactMobileMagnet(targetItem));
+          v07Core.setBtnIconLabel(primaryBtn, "download", primarySingleLabel, 13);
+          primaryBtn.title = copySpec.hint;
+          primaryBtn.onclick = async () => {
+            primaryBtn.disabled = true;
+            const res = await dispatchDownloadForAnime(this.plugin, this.item, [targetItem], {
+              adapterId: activeDlId,
+              detectedList: this.detectedDownloaders
+            });
+            primaryBtn.disabled = false;
             if (NoticeClass) {
-              new NoticeClass(`正在唤起本机下载应用（${actionLabel}）…`, 2800);
+              new NoticeClass(
+                res.ok ? res.userNotice || `已发送《${this.item.name}》${actionLabel}` : `发送失败：${res.reason || "未知原因"}`,
+                res.ok ? 3800 : 5000
+              );
+            }
+            if (res.ok) {
+              if (this.viewMode === "pro") this.renderEnvStatus();
+              else this.renderQuickEnvBar();
+              await this.refreshLiveTransfers({ forceProbe: false, silentRender: true });
+              this.renderFollowHealthStrip();
+              this.renderResultsMount();
+            } else {
+              if (this.viewMode === "pro") this.renderEnvStatus();
+              else this.renderQuickEnvBar();
             }
           };
+        } else if (dlMeta.tier === 2 && !this.isMobileMode) {
+          const launchBtn = actCol.createEl("button", {
+            cls: "curator-dl-mini-btn is-primary"
+          });
+          v07Core.setBtnIconLabel(launchBtn, "magnet", copySpec.singleLabel, 13);
+          launchBtn.title = copySpec.hint;
+          launchBtn.onclick = async () => {
+            launchBtn.disabled = true;
+            const res = await dispatchDownloadForAnime(this.plugin, this.item, [targetItem], {
+              adapterId: activeDlId,
+              detectedList: this.detectedDownloaders
+            });
+            launchBtn.disabled = false;
+            if (NoticeClass) {
+              new NoticeClass(
+                res.ok ? res.userNotice : `唤起失败：${res.reason || "未知原因"}`,
+                4800
+              );
+            }
+            if (this.viewMode === "pro") this.renderEnvStatus();
+            else this.renderQuickEnvBar();
+            if (res.ok) {
+              this.renderFollowHealthStrip();
+              this.renderResultsMount();
+            }
+          };
+        } else if (targetItem.magnetUrl) {
+          const copyMagBtn = actCol.createEl("button", {
+            cls: "curator-dl-mini-btn is-primary"
+          });
+          v07Core.setBtnIconLabel(copyMagBtn, "copy", "复制磁力", 13);
+          copyMagBtn.title = copySpec.hint;
+          copyMagBtn.onclick = async () => {
+            const res = await dispatchDownloadForAnime(this.plugin, this.item, [targetItem], {
+              adapterId: "magnet_copy"
+            });
+            if (NoticeClass) {
+              new NoticeClass(res.ok ? res.userNotice : "复制失败，请稍后重试", 3600);
+            }
+          };
+
+          if (this.isMobileMode) {
+            const launchAppBtn = actCol.createEl("button", {
+              cls: "curator-dl-mini-btn is-accent"
+            });
+            v07Core.setBtnIconLabel(launchAppBtn, "magnet", "唤起 App", 13);
+            launchAppBtn.onclick = () => {
+              launchMagnetCrossPlatform(buildCompactMobileMagnet(targetItem));
+              if (NoticeClass) {
+                new NoticeClass(`正在唤起本机下载应用（${actionLabel}）…`, 2800);
+              }
+            };
+          }
         }
       }
 
@@ -8116,7 +9783,7 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
       const prefs = this.getResolvedPrefs();
       const activeDlId = this.getActiveDownloaderId();
       const dlMeta = downloaderAdapters.getDownloaderMeta(activeDlId);
-      const qbStatus = detectQbittorrentStatus(this.plugin);
+      const qbStatus = downloaderAdapters.getCachedQbittorrentCliStatus(this.plugin);
       const followState = !this.isMobileMode ? getAnimeAutoFollowState(this.plugin, this.item) : { status: "none" };
 
       // 1) 100% 基于当次真实资源动态聚合的口味快筛条（0 计数严禁渲染）
@@ -8319,8 +9986,11 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
       }
 
       const localEpSet = this.getLocalExistingEpisodeSet();
+      const activeTransferSet = this.getActiveTransferEpisodeSet();
       const watchedEp = Number(this.item?.watchedEpisodes) || 0;
-      const allNotInFolder = this.currentEpisodes.filter((ep) => !localEpSet.has(Number(ep.episode)));
+      const allNotInFolder = this.currentEpisodes.filter(
+        (ep) => !localEpSet.has(Number(ep.episode)) && !activeTransferSet.has(Number(ep.episode))
+      );
       const unwatchedMissing = allNotInFolder.filter((ep) => Number(ep.episode) > watchedEp);
       const activeStreamObj = rankedStreams.find((s) => s.streamId === this.activeStreamId) || rankedStreams[0] || null;
 
@@ -8350,8 +10020,16 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
       const subBits = [];
       if (this.currentEpisodes.length > 0) {
         subBits.push(`共 ${this.currentEpisodes.length} 集`);
-        if (unwatchedMissing.length > 0) subBits.push(`未看缺失 ${unwatchedMissing.length} 集`);
-        else subBits.push("已出未看集数均在本地或已看完");
+        if (activeTransferSet.size > 0) subBits.push(`${activeTransferSet.size} 集下载中`);
+        if (unwatchedMissing.length > 0) {
+          subBits.push(
+            activeTransferSet.size > 0
+              ? `另有 ${unwatchedMissing.length} 集待下载`
+              : `未看缺失 ${unwatchedMissing.length} 集`
+          );
+        } else if (activeTransferSet.size === 0) {
+          subBits.push("已出未看集数均在本地或已看完");
+        }
       } else if (ownPacks.length > 0) {
         subBits.push(`本组季度全集包 ${ownPacks.length} 条`);
       } else if (externalPacks.length > 0) {
@@ -8365,7 +10043,10 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
       const actBtns = actionBar.createDiv("bm9-dl-action-btns");
       if (primaryTargets.length > 0) {
         const mainCta = actBtns.createEl("button", {
-          cls: "curator-dl-btn is-primary"
+          cls:
+            unwatchedMissing.length === 0 && activeTransferSet.size > 0
+              ? "curator-dl-btn"
+              : "curator-dl-btn is-primary"
         });
         mainCta.dataset.dlAction = "quick-primary-download";
         v07Core.setBtnIconLabel(
@@ -8388,6 +10069,11 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
             );
           }
           this.renderQuickEnvBar();
+          if (res.ok) {
+            await this.refreshLiveTransfers({ forceProbe: false, silentRender: true });
+            this.renderFollowHealthStrip();
+            this.renderResultsMount();
+          }
         };
       }
 
@@ -8423,10 +10109,12 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
                   const r = await pollSinglePluginRssSubscription(this.plugin, this.item);
                   if (NoticeClass) {
                     new NoticeClass(
-                      r.dispatched > 0
+                      r.errorCount > 0 && r.lastError
+                        ? `检查失败：${r.lastError}`
+                        : r.dispatched > 0
                         ? `已发现并推送 ${r.dispatched} 集新更新`
-                        : "已检查锁定源，当前暂无未下载新集",
-                      3600
+                        : "已检查锁定源，当前暂无未推送新集",
+                      r.errorCount > 0 ? 5000 : 3600
                     );
                   }
                   await this.refreshAllStates({ showNotice: false });
@@ -8490,42 +10178,38 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
         };
       }
 
-      // 5) 干净剧集 / 合集 / 单篇明细列表
+      // 5) 干净剧集 / 合集 / 单篇明细列表（带实时进度条、卡种诊断与客户端控键）
+      const quickStatusCtx = this.buildEpisodeStatusContext();
+      this.renderFollowHealthStrip();
       if (this.currentEpisodes.length > 0) {
         const epListWrap = mount.createDiv("curator-dl-ep-list");
         for (const epItem of this.currentEpisodes) {
           const epNum = Number(epItem.episode);
-          const isLocalDownloaded = localEpSet.has(epNum);
-          const isAlreadyWatched = Number.isFinite(epNum) && epNum <= watchedEp;
-          const row = epListWrap.createDiv(`curator-dl-ep-row ${isLocalDownloaded ? "is-downloaded" : "is-missing"}`);
+          const epStatus = resolveEpisodeLiveStatus(epItem, quickStatusCtx);
+          const row = epListWrap.createDiv(`curator-dl-ep-row ${epStatus.rowClass}`);
           const badgeCol = row.createDiv("curator-dl-ep-badge-col");
           badgeCol.createSpan({ cls: "curator-dl-ep-num curator-mono", text: `第 ${String(epNum).padStart(2, "0")} 话` });
           if (epItem.version > 1) {
             badgeCol.createSpan({ cls: "curator-dl-ep-ver", text: `v${epItem.version}` });
           }
           badgeCol.createSpan({
-            cls: `curator-dl-ep-local-tag ${isLocalDownloaded || isAlreadyWatched ? "is-ok" : "is-new"}`,
-            text: this.isMobileMode
-              ? isAlreadyWatched
-                ? "已看"
-                : "未看"
-              : isLocalDownloaded
-              ? "本地已有"
-              : isAlreadyWatched
-              ? "已看"
-              : "待下载"
+            cls: `curator-dl-ep-local-tag ${epStatus.tagClass}`,
+            text: epStatus.tagText
           });
           const infoCol = row.createDiv("curator-dl-ep-info-col");
           infoCol.createDiv({ cls: "curator-dl-ep-title", text: epItem.title });
           const subMeta = [epItem.size || "", epItem.pubDate || ""].filter(Boolean).join(" · ");
           if (subMeta) infoCol.createDiv({ cls: "curator-dl-ep-sub", text: subMeta });
+          this.appendEpisodeLiveProgressBlock(infoCol, epStatus);
 
           const actCol = row.createDiv("curator-dl-ep-actions-col");
+          this.renderEpisodeLiveRowControls(actCol, epStatus);
           this.renderDownloadActionButtons(actCol, epItem, {
             actionLabel: `第 ${String(epNum).padStart(2, "0")} 话`,
             isPack: false,
             qbStatus,
-            compactQuick: true
+            compactQuick: true,
+            epStatus
           });
         }
       }
@@ -8613,13 +10297,48 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
       }
 
       if (this.isLoading) {
-        const loadingBox = this.resultsMount.createDiv("curator-dl-empty-box");
-        loadingBox.createDiv({
-          cls: "curator-dl-empty-title",
-          text: `正在搜索「${this.currentKeyword}」的字幕组与剧集列表…`
+        const stage = this.resultsMount.createDiv("bm9-dl-loading-stage");
+        stage.dataset.dlUi = "loading-progress-stage";
+        this._loadStageEl = stage;
+        const { pct, subtitle, stages } = this.computeLoadingProgressState();
+
+        const head = stage.createDiv("bm9-dl-load-head");
+        head.createDiv("bm9-dl-load-orb");
+        const tw = head.createDiv("bm9-dl-load-title-wrap");
+        tw.createDiv({
+          cls: "bm9-dl-load-title",
+          text: `正在加载「${this.currentKeyword || this.item?.name || "当前番剧"}」的片源与下载状态`
         });
+        tw.createDiv({
+          cls: "bm9-dl-load-sub",
+          text: subtitle
+        });
+
+        const trackWrap = stage.createDiv("bm9-dl-load-track-wrap");
+        const track = trackWrap.createDiv("bm9-dl-load-track");
+        const fill = track.createDiv("bm9-dl-load-fill");
+        fill.style.width = `${pct}%`;
+        trackWrap.createSpan({ cls: "bm9-dl-load-pct", text: `${pct}%` });
+
+        const steps = stage.createDiv("bm9-dl-load-steps");
+        const stepItems = this.isMobileMode
+          ? [{ key: "search", label: "字幕组片源检索", done: stages.search, active: !stages.search }]
+          : [
+              { key: "client", label: "本地目录与下载器", done: stages.client, active: !stages.client },
+              { key: "live", label: "客户端实时进度", done: stages.live, active: stages.client && !stages.live },
+              { key: "search", label: "字幕组片源检索", done: stages.search, active: !stages.search }
+            ];
+        for (const s of stepItems) {
+          const chip = steps.createSpan({
+            cls: `bm9-dl-load-step ${s.done ? "is-done" : s.active ? "is-active" : ""}`.trim()
+          });
+          chip.dataset.loadStep = s.key;
+          chip.createSpan({ cls: "bm9-dl-load-step-dot" });
+          chip.createSpan({ text: s.label });
+        }
         return;
       }
+      this._loadStageEl = null;
 
       if (this.errorMessage) {
         const errBox = this.resultsMount.createDiv("curator-dl-empty-box is-error");
@@ -8900,14 +10619,17 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
 
       // 3. 当前字幕组概览与批量下载/追更操作栏
       const localEpSet = this.getLocalExistingEpisodeSet();
+      const activeTransferSet = this.getActiveTransferEpisodeSet();
       const watchedEp = Number(this.item?.watchedEpisodes) || 0;
       const allNotInFolder = this.currentEpisodes.filter(
-        (epItem) => !localEpSet.has(Number(epItem.episode))
+        (epItem) => !localEpSet.has(Number(epItem.episode)) && !activeTransferSet.has(Number(epItem.episode))
       );
       const unwatchedMissing = allNotInFolder.filter(
         (epItem) => Number(epItem.episode) > watchedEp
       );
-      const localInCurrentCount = this.currentEpisodes.length - allNotInFolder.length;
+      const localInCurrentCount = this.currentEpisodes.filter(
+        (epItem) => localEpSet.has(Number(epItem.episode)) && !activeTransferSet.has(Number(epItem.episode))
+      ).length;
 
       const curMinEp = this.currentDedupInfo?.minEp ?? null;
       const curMaxEp = this.currentDedupInfo?.maxEp ?? null;
@@ -8993,11 +10715,16 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
           const statBits = [];
           if (watchedEp > 0) statBits.push(`已看 ${watchedEp} 话`);
           if (localInCurrentCount > 0) statBits.push(`本地已有 ${localInCurrentCount} 集`);
-          statBits.push(
-            unwatchedMissing.length > 0
-              ? `未看缺失 ${unwatchedMissing.length} 集`
-              : "当前已出未看集数均在本地或已看完"
-          );
+          if (activeTransferSet.size > 0) statBits.push(`${activeTransferSet.size} 集下载中`);
+          if (unwatchedMissing.length > 0) {
+            statBits.push(
+              activeTransferSet.size > 0
+                ? `另有 ${unwatchedMissing.length} 集待下载`
+                : `未看缺失 ${unwatchedMissing.length} 集`
+            );
+          } else if (activeTransferSet.size === 0) {
+            statBits.push("当前已出未看集数均在本地或已看完");
+          }
           bannerSubText = statBits.join(" · ");
         }
       }
@@ -9015,7 +10742,7 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
 
       const currentRssUrl = this.getEffectiveCurrentRssUrl();
       const verifyActions = actionBanner.createDiv("curator-dl-verify-actions");
-      const qbStatus = detectQbittorrentStatus(this.plugin);
+      const qbStatus = downloaderAdapters.getCachedQbittorrentCliStatus(this.plugin);
 
       if (this.isMobileMode) {
         if (!isMixedMultiSubgroupView) {
@@ -9099,6 +10826,9 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
                 new NoticeClass(res.userNotice || `已处理 ${res.dispatchedCount} 集下载任务`, 4500);
               }
               this.renderEnvStatus();
+              await this.refreshLiveTransfers({ forceProbe: false, silentRender: true });
+              this.renderFollowHealthStrip();
+              this.renderResultsMount();
             } else if (NoticeClass) {
               new NoticeClass(`发送失败：${res.reason}`);
             }
@@ -9155,16 +10885,19 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
         }
       }
 
-      // 4. 剧集明细列表（按集数从新到旧排列）
+      // 4. 剧集明细列表（按集数从新到旧排列 · 共用实时进度与卡种状态机）
+      const proStatusCtx = this.buildEpisodeStatusContext();
+      this.renderFollowHealthStrip();
       if (this.currentEpisodes.length > 0) {
         const epListWrap = this.resultsMount.createDiv("curator-dl-ep-list");
         for (const epItem of this.currentEpisodes) {
           const epNum = Number(epItem.episode);
           const isLocalDownloaded = localEpSet.has(epNum);
           const isAlreadyWatched = Number.isFinite(epNum) && epNum <= watchedEp;
+          const epStatus = resolveEpisodeLiveStatus(epItem, proStatusCtx);
 
           const row = epListWrap.createDiv(
-            `curator-dl-ep-row ${isLocalDownloaded ? "is-downloaded" : "is-missing"}`
+            `curator-dl-ep-row ${epStatus.rowClass}`
           );
 
           const badgeCol = row.createDiv("curator-dl-ep-badge-col");
@@ -9179,18 +10912,8 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
             });
           }
           badgeCol.createSpan({
-            cls: `curator-dl-ep-local-tag ${
-              isLocalDownloaded ? "is-ok" : isAlreadyWatched ? "is-ok" : "is-new"
-            }`,
-            text: this.isMobileMode
-              ? isAlreadyWatched
-                ? "已看"
-                : "未看"
-              : isLocalDownloaded
-              ? "本地已有"
-              : isAlreadyWatched
-              ? "已看"
-              : "待下载"
+            cls: `curator-dl-ep-local-tag ${epStatus.tagClass}`,
+            text: epStatus.tagText
           });
 
           const infoCol = row.createDiv("curator-dl-ep-info-col");
@@ -9209,8 +10932,10 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
             cls: "curator-dl-ep-sub",
             text: subMeta
           });
+          this.appendEpisodeLiveProgressBlock(infoCol, epStatus);
 
           const actCol = row.createDiv("curator-dl-ep-actions-col");
+          this.renderEpisodeLiveRowControls(actCol, epStatus);
           if (!this.isMobileMode && isLocalDownloaded) {
             const delEpBtn = actCol.createEl("button", {
               cls: "curator-dl-mini-btn is-subtle"
@@ -9238,7 +10963,8 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
           this.renderDownloadActionButtons(actCol, epItem, {
             actionLabel: `第 ${String(epNum).padStart(2, "0")} 话`,
             isPack: false,
-            qbStatus
+            qbStatus,
+            epStatus
           });
         }
       }
@@ -9800,6 +11526,10 @@ module.exports = {
   detectExistingRssAndDownloadRules,
   openRssDuplicateConfirmModal,
   resolveQuickPrimaryActionPlan,
+  resolveEpisodeLiveStatus,
+  buildAutoFollowDiagnosisSummary,
+  recordDownloadDispatchLedger,
+  getDownloadDispatchLedgerForAnime,
   openAnimeDownloadModal,
   openLocalFolderDiagnosticsModal
 };

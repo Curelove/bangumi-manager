@@ -6060,7 +6060,7 @@ async function renderCuratorDesk(plugin, container, options = {}, helpers = {}) 
     }
   }
 
-  // Bangumi 校书对账入口（仅在已配置个人令牌时展示在顶栏，无令牌时零打扰）
+  // Bangumi 账号双向同步入口（仅在已配置个人令牌时直接露在顶栏，未配置时收在右侧「更多」菜单，零打扰）
   let hasBgmPatForTopbar = false;
   try {
     const syncSvc = require("./bangumi-sync-service.js");
@@ -6070,8 +6070,8 @@ async function renderCuratorDesk(plugin, container, options = {}, helpers = {}) 
     const syncBtn = actionsCol.createEl("button", {
       cls: "curator-top-btn"
     });
-    v07Core.setBtnIconLabel(syncBtn, "bookOpen", "校书对账");
-    syncBtn.title = "打开「双栏校书对账台」，核对本地馆藏与 Bangumi 云端的进度、状态和评分差异";
+    v07Core.setBtnIconLabel(syncBtn, "bookOpen", "Bangumi 同步");
+    syncBtn.title = "打开「Bangumi 账号双向同步」，核对或将本地进度、状态和评分写回 Bangumi 账号";
     syncBtn.dataset.topAction = "bangumi-sync-reconcile";
     syncBtn.onclick = async (e) => {
       e.preventDefault();
@@ -6091,6 +6091,18 @@ async function renderCuratorDesk(plugin, container, options = {}, helpers = {}) 
       e.preventDefault();
       await plugin.openLocalMediaLinkerModal(null);
     };
+  }
+
+  // 空闲时后台静默预热本机下载器与 WebUI 缓存，消除首次点开番剧下载弹窗的卡顿
+  if (!isMobileTopbar && isDesktopNodeAvailable()) {
+    try {
+      const dlAdapters = require("./downloader-adapters.js");
+      if (dlAdapters && typeof dlAdapters.preloadDownloaderCache === "function") {
+        window.setTimeout(() => {
+          if (!plugin?.unloaded) dlAdapters.preloadDownloaderCache(plugin).catch(() => {});
+        }, 2200);
+      }
+    } catch (_) {}
   }
 
   // 进入 3D 原画展厅主入口按钮
@@ -6115,12 +6127,21 @@ async function renderCuratorDesk(plugin, container, options = {}, helpers = {}) 
     options.bindToggle3DBtn(enter3DBtn);
   }
 
-  if (isMobileTopbar) {
+  // 桌面端与移动端统一保留「更多（…）」常驻入口，确保关闭版本提示后仍可一键找到分享长图、作品关联与 Bangumi 双向同步
+  {
     const moreBtn = actionsCol.createEl("button", {
-      cls: "curator-top-btn is-subtle is-mobile-more-btn",
-      attr: { type: "button", "aria-label": "更多操作" }
+      cls: `curator-top-btn is-subtle ${isMobileTopbar ? "is-mobile-more-btn" : "is-desktop-more-btn"}`.trim(),
+      attr: {
+        type: "button",
+        "aria-label": "更多功能",
+        title: "更多功能：生成分享长图、浏览作品关联、Bangumi 账号双向同步"
+      }
     });
+    moreBtn.dataset.topAction = "dashboard-more-tools";
     moreBtn.appendChild(v07Core.icon("more", 15));
+    if (!isMobileTopbar) {
+      moreBtn.createSpan({ text: "更多" });
+    }
     moreBtn.onclick = (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
@@ -6141,32 +6162,40 @@ async function renderCuratorDesk(plugin, container, options = {}, helpers = {}) 
               await fn();
             };
           };
-          const tabsEl = container.querySelector(".curator-workspace-mode-tabs");
-          const isReordering = Boolean(tabsEl && tabsEl.classList.contains("is-reorder-mode"));
-          addItem(
-            isReordering ? "完成展区标签排序" : "调整展区标签顺序",
-            "sliders",
-            () => {
-              if (tabsEl) tabsEl.classList.toggle("is-reorder-mode");
-            }
-          );
-          if (isMarkdown) {
-            addItem("打开番剧档案馆视图", "grid", () => plugin.openScoreDashboardView());
-          } else {
-            addItem("打开 Markdown 版快照", "book", () => plugin.openScoreDashboard());
-          }
           if (typeof plugin?.openCurationPosterStudioModal === "function") {
-            addItem("生成私人策展长图", "image", () => plugin.openCurationPosterStudioModal({ vaultAnimeItems: items }));
+            addItem("生成分享长图", "image", () => plugin.openCurationPosterStudioModal({ vaultAnimeItems: items }));
           }
           if (typeof plugin?.openCrossHallAtlasDrawer === "function") {
-            addItem("探索六馆巡礼图谱", "wand", () => plugin.openCrossHallAtlasDrawer(null, { vaultAnimeItems: items, callbacks: getWandCallbacks() }));
+            addItem("浏览作品关联", "wand", () =>
+              plugin.openCrossHallAtlasDrawer(null, { vaultAnimeItems: items, callbacks: getWandCallbacks() })
+            );
           }
           if (typeof plugin?.openBangumiSyncReconcileModal === "function") {
-            addItem("打开双栏校书对账台", "bookOpen", () => plugin.openBangumiSyncReconcileModal());
+            addItem(
+              hasBgmPatForTopbar ? "Bangumi 账号双向同步" : "Bangumi 账号双向同步（可选开启）",
+              "bookOpen",
+              () => plugin.openBangumiSyncReconcileModal()
+            );
           }
-          addItem("恢复默认布局", "refresh", handleResetLayout);
+          if (isMobileTopbar) {
+            const tabsEl = container.querySelector(".curator-workspace-mode-tabs");
+            const isReordering = Boolean(tabsEl && tabsEl.classList.contains("is-reorder-mode"));
+            addItem(
+              isReordering ? "完成展区标签排序" : "调整展区标签顺序",
+              "sliders",
+              () => {
+                if (tabsEl) tabsEl.classList.toggle("is-reorder-mode");
+              }
+            );
+            if (isMarkdown) {
+              addItem("打开番剧档案馆视图", "grid", () => plugin.openScoreDashboardView());
+            } else {
+              addItem("打开 Markdown 版快照", "book", () => plugin.openScoreDashboard());
+            }
+            addItem("恢复默认布局", "refresh", handleResetLayout);
+          }
         },
-        { width: 220, alignRight: true, title: "档案馆更多操作" }
+        { width: 248, alignRight: true, title: "档案馆更多功能" }
       );
     };
   }
@@ -6243,29 +6272,186 @@ async function renderCuratorDesk(plugin, container, options = {}, helpers = {}) 
     v07Core.setBtnIconLabel(badge, "sparkles", `v${WHATS_NEW_VERSION}`, 12);
     wnTitleWrap.createEl("h3", {
       cls: "bm9-whatsnew-title",
-      text: "典藏加冕礼 · 策展长图、六馆图谱、多轮重刷与 NAS 桥接正式版"
+      text: "v1.0.0 正式版新功能：番剧长图导出、作品关联、多轮重刷与 NAS 串流"
     });
     const closeBtn = wnHead.createEl("button", {
       cls: "bm9-whatsnew-close",
-      attr: { type: "button", title: "知道了，关闭此提示", "aria-label": "关闭新版亮点提示" }
+      attr: { type: "button", title: "知道了，关闭此提示（所有入口均常驻在顶栏「更多」菜单中）", "aria-label": "关闭新版亮点提示" }
     });
     closeBtn.dataset.whatsNewAction = "dismiss-x";
     closeBtn.appendChild(v07Core.icon("close", 14));
     closeBtn.onclick = dismissWhatsNew;
 
+    let activeStepPop = null;
+    let activeStepAnchor = null;
+    let closeTipTimer = null;
+    const closeStepPopover = () => {
+      if (closeTipTimer) {
+        clearTimeout(closeTipTimer);
+        closeTipTimer = null;
+      }
+      if (activeStepPop) {
+        activeStepPop.remove();
+        activeStepPop = null;
+      }
+      if (activeStepAnchor) {
+        activeStepAnchor.classList.remove("is-open");
+        activeStepAnchor = null;
+      }
+    };
+
+    const showStepPopover = (anchorBtn, hl, pinned = false) => {
+      if (closeTipTimer) {
+        clearTimeout(closeTipTimer);
+        closeTipTimer = null;
+      }
+      if (activeStepAnchor === anchorBtn && activeStepPop) {
+        if (pinned) activeStepPop.dataset.pinned = "1";
+        return;
+      }
+      closeStepPopover();
+
+      const ownerDoc = anchorBtn.ownerDocument || document;
+      const hostThemeEl = container.closest(".bm7-root") || container;
+      const pop = ownerDoc.createElement("div");
+      pop.className = "bm7-root bm9-step-popover";
+      pop.dataset.bm7Theme = hostThemeEl.getAttribute("data-bm7-theme") || "follow";
+      pop.dataset.pinned = pinned ? "1" : "0";
+
+      const pHead = pop.createDiv("bm9-step-popover-head");
+      pHead.createSpan({ text: `${hl.title} · 入口与步骤` });
+      const pClose = pHead.createEl("button", {
+        cls: "bm9-whatsnew-close",
+        attr: { type: "button", "aria-label": "关闭说明" }
+      });
+      pClose.appendChild(v07Core.icon("close", 12));
+      pClose.onclick = (e) => {
+        e.stopPropagation();
+        closeStepPopover();
+      };
+
+      pop.createDiv({
+        cls: "bm9-step-popover-entry",
+        text: `常驻入口：${hl.permanentEntry}`
+      });
+
+      const ol = pop.createEl("ol", { cls: "bm9-step-popover-ol" });
+      for (const st of hl.steps) {
+        ol.createEl("li", { text: st });
+      }
+
+      if (typeof hl.onOpen === "function") {
+        const foot = pop.createDiv("bm9-step-popover-foot");
+        foot.createSpan({
+          attr: { style: "font-size:11px;color:var(--bm7-ink-3);" },
+          text: "关闭顶部提示后也随时可从常驻入口打开"
+        });
+        const goBtn = foot.createEl("button", {
+          cls: "bm7-btn is-primary",
+          attr: { type: "button", style: "height:26px;padding:0 10px;font-size:11.5px;" },
+          text: hl.openBtnText || "立即打开"
+        });
+        goBtn.onclick = (e) => {
+          e.stopPropagation();
+          closeStepPopover();
+          hl.onOpen();
+        };
+      }
+
+      ownerDoc.body.appendChild(pop);
+      const rect = anchorBtn.getBoundingClientRect();
+      const popRect = pop.getBoundingClientRect();
+      const vw = ownerDoc.defaultView ? ownerDoc.defaultView.innerWidth : window.innerWidth;
+      const vh = ownerDoc.defaultView ? ownerDoc.defaultView.innerHeight : window.innerHeight;
+      let left = Math.min(Math.max(12, rect.left), Math.max(12, vw - popRect.width - 12));
+      let top = rect.bottom + 8;
+      if (top + popRect.height > vh - 12 && rect.top - popRect.height - 8 > 12) {
+        top = rect.top - popRect.height - 8;
+      }
+      pop.style.left = `${Math.round(left)}px`;
+      pop.style.top = `${Math.round(top)}px`;
+
+      pop.addEventListener("mouseenter", () => {
+        if (closeTipTimer) {
+          clearTimeout(closeTipTimer);
+          closeTipTimer = null;
+        }
+      });
+      pop.addEventListener("mouseleave", () => {
+        if (pop.dataset.pinned !== "1") {
+          closeTipTimer = window.setTimeout(closeStepPopover, 160);
+        }
+      });
+
+      const onDocClick = (ev) => {
+        if (!pop.isConnected) {
+          ownerDoc.removeEventListener("mousedown", onDocClick, true);
+          return;
+        }
+        if (!pop.contains(ev.target) && !anchorBtn.contains(ev.target)) {
+          ownerDoc.removeEventListener("mousedown", onDocClick, true);
+          closeStepPopover();
+        }
+      };
+      ownerDoc.addEventListener("mousedown", onDocClick, true);
+
+      activeStepPop = pop;
+      activeStepAnchor = anchorBtn;
+      anchorBtn.classList.add("is-open");
+    };
+
     const wnList = wnCard.createEl("ul", { cls: "bm9-whatsnew-list" });
     const highlights = [
       {
-        title: "六大主题私人策展海报工坊",
-        desc: "在「看番档案详情」随时将本季、年度或殿堂藏品排印为羊皮纸手记、活字书目、胶片放映单等 6 款独立装帧 2x 超清 PNG 长图，纯本地合成导出。"
+        title: "番剧分享长图",
+        desc: "在顶栏「更多」菜单或下方「看番记录」抽屉里，可将本季、年度或高分作品导出为 6 款风格超清 PNG 长图，纯本地合成。",
+        permanentEntry: "本页右上角「更多」→「生成分享长图」（或点下方「看番记录」卡片 → 右上角「生成分享长图」）",
+        steps: [
+          "点击本页右上角「更多」按钮，选择「生成分享长图」（关闭此提示后该入口一直保留）。",
+          "在弹窗右侧挑选范围（本季 / 年度 / 殿堂高分）和 6 款长图风格，左侧实时预览效果。",
+          "可按需填写署名、勾选要放进长图的手札短评，点击「保存到仓库」「复制图片」或「下载 PNG」即可。"
+        ],
+        openBtnText: "打开长图生成",
+        onOpen: () => {
+          if (typeof plugin.openCurationPosterStudioModal === "function") {
+            plugin.openCurationPosterStudioModal({ vaultAnimeItems: realAnimeList });
+          }
+        }
       },
       {
-        title: "六馆主创与人物巡礼图谱",
-        desc: "点击番剧监督、制作社、声优或角色即可展开原地连续漫游画卷，串联作品年表、同声优角色、手札摘录、画册与可直听台词音声。"
+        title: "主创与角色关联",
+        desc: "点击番剧上的监督、制作社、声优或角色，即可在右侧顺着查看同主创作品、同声优角色、关联手札、画册与台词音声。",
+        permanentEntry: "点击任意番剧的监督 / 制作社 / 声优标签，或本页右上角「更多」→「浏览作品关联」",
+        steps: [
+          "在番剧详情或卡片上直接点击任意监督、制作社、声优或角色名；也可从右上角「更多」→「浏览作品关联」进入。",
+          "右侧抽屉会自动汇总该对象关联的所有动画、角色、观片手札、画册图片与已存台词音声。",
+          "点任意关联项可继续跳转串联查看，点左上角「返回上一节点」即可回退。"
+        ],
+        openBtnText: "浏览作品关联",
+        onOpen: () => {
+          if (typeof plugin.openCrossHallAtlasDrawer === "function") {
+            plugin.openCrossHallAtlasDrawer(null, {
+              vaultAnimeItems: realAnimeList,
+              callbacks: getWandCallbacks()
+            });
+          }
+        }
       },
       {
-        title: "多轮重刷历程与可选 NAS 桥接",
-        desc: "二刷/三刷无损写入笔记「重刷记录」并呈现初看→重温评分心境流变；设置页另提供默认折叠的 Emby / Jellyfin 轻量只读串流桥接。"
+        title: "多轮重刷、Bangumi 写回与 NAS 串流",
+        desc: "支持记录二刷/三刷评分变化、可选将本地进度与评分写回 Bangumi 账号，并在设置页提供可选的 Emby / Jellyfin 串流播放。",
+        permanentEntry: "右上角「更多」→「Bangumi 账号双向同步」；单部番操作菜单「…」→「多轮重刷记录」；设置页搜「NAS」",
+        steps: [
+          "多轮重刷：在任意番剧的「…」菜单或手札窗口中点击「重刷记录」，新增二刷/三刷日期与重温评分（无损写入笔记）。",
+          "Bangumi 写回（默认关闭）：点右上角「更多」→「Bangumi 账号双向同步」，按内置 3 步绑定个人令牌后即可手动核对推送或开启自动写回。",
+          "NAS 串流（默认折叠）：打开插件设置搜索「NAS」或「Emby」，填入服务器地址后即可在剧集里直连串流播放。"
+        ],
+        openBtnText: "打开 Bangumi 同步",
+        onOpen: () => {
+          if (typeof plugin.openBangumiSyncReconcileModal === "function") {
+            plugin.openBangumiSyncReconcileModal();
+          }
+        }
       }
     ];
     for (const hl of highlights) {
@@ -6274,6 +6460,27 @@ async function renderCuratorDesk(plugin, container, options = {}, helpers = {}) 
       const tx = li.createSpan();
       tx.createEl("strong", { text: `${hl.title}：` });
       tx.appendText(hl.desc);
+      const tipBtn = tx.createEl("button", {
+        cls: "bm9-whatsnew-tip-btn",
+        attr: { type: "button", title: "悬浮或点击查看常驻入口与完整步骤" },
+        text: "怎么找 ?"
+      });
+      tipBtn.dataset.whatsNewTip = hl.title;
+      tipBtn.addEventListener("mouseenter", () => showStepPopover(tipBtn, hl, false));
+      tipBtn.addEventListener("mouseleave", () => {
+        if (activeStepPop && activeStepPop.dataset.pinned !== "1") {
+          closeTipTimer = window.setTimeout(closeStepPopover, 180);
+        }
+      });
+      tipBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (activeStepAnchor === tipBtn && activeStepPop && activeStepPop.dataset.pinned === "1") {
+          closeStepPopover();
+        } else {
+          showStepPopover(tipBtn, hl, true);
+        }
+      });
     }
 
     const wnActs = wnCard.createDiv("bm9-whatsnew-actions");
@@ -6281,9 +6488,10 @@ async function renderCuratorDesk(plugin, container, options = {}, helpers = {}) 
       cls: "bm7-btn is-primary",
       attr: { type: "button" }
     });
-    v07Core.setBtnIconLabel(tryPosterBtn, "image", "生成策展长图", 13);
+    v07Core.setBtnIconLabel(tryPosterBtn, "image", "生成分享长图", 13);
     tryPosterBtn.dataset.whatsNewAction = "try-curation-poster";
     tryPosterBtn.onclick = () => {
+      closeStepPopover();
       if (typeof plugin.openCurationPosterStudioModal === "function") {
         plugin.openCurationPosterStudioModal({ vaultAnimeItems: realAnimeList });
       }
@@ -6293,9 +6501,10 @@ async function renderCuratorDesk(plugin, container, options = {}, helpers = {}) 
       cls: "bm7-btn",
       attr: { type: "button" }
     });
-    v07Core.setBtnIconLabel(tryAtlasBtn, "wand", "探索六馆图谱", 13);
+    v07Core.setBtnIconLabel(tryAtlasBtn, "wand", "浏览作品关联", 13);
     tryAtlasBtn.dataset.whatsNewAction = "try-cross-hall-atlas";
     tryAtlasBtn.onclick = () => {
+      closeStepPopover();
       if (typeof plugin.openCrossHallAtlasDrawer === "function") {
         plugin.openCrossHallAtlasDrawer(null, {
           vaultAnimeItems: realAnimeList,
@@ -6310,7 +6519,15 @@ async function renderCuratorDesk(plugin, container, options = {}, helpers = {}) 
       text: "知道了"
     });
     okBtn.dataset.whatsNewAction = "dismiss";
-    okBtn.onclick = dismissWhatsNew;
+    okBtn.onclick = () => {
+      closeStepPopover();
+      dismissWhatsNew();
+    };
+
+    wnActs.createSpan({
+      cls: "bm9-whatsnew-dismiss-hint",
+      text: "关闭后以上功能仍常驻在右上角「更多」菜单中"
+    });
   }
 
   // ==================== 2. 统一案头编目主工作台 (.curator-unified-workspace) + 展柜 + 年鉴 ====================

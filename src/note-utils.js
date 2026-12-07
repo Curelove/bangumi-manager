@@ -524,6 +524,7 @@ function makeEmptyInspectResult(error, downloadPath = "") {
       unnumberedMultipleVideos: [],
       hasBdmvStructure: false,
       incompleteCount: 0,
+      incompleteFiles: [],
       subfolderStats: {
         totalInSubfolders: 0,
         subfolderNames: []
@@ -565,6 +566,29 @@ function inspectLocalFolder(downloadPath, watchedEpisodes, options = {}) {
   let visitedDirs = 0;
   let hasBdmvStructure = false;
   let incompleteCount = 0;
+  const incompleteFiles = [];
+  const recordIncompleteFile = (entName, absPath) => {
+    incompleteCount += 1;
+    try {
+      const stripped = String(entName || "").replace(INCOMPLETE_FILE_RX, "");
+      const meta = parseVideoEpisodeMeta(stripped || entName);
+      let sizeBytes = 0;
+      let mtimeMs = 0;
+      try {
+        const st = fs.statSync(absPath);
+        sizeBytes = Number(st.size) || 0;
+        mtimeMs = Number(st.mtimeMs) || 0;
+      } catch (_) {}
+      incompleteFiles.push({
+        name: String(entName || ""),
+        strippedName: stripped,
+        path: absPath,
+        episode: meta && !meta.isExtra && Number.isFinite(Number(meta.episode)) ? Number(meta.episode) : null,
+        sizeBytes,
+        mtimeMs
+      });
+    } catch (_) {}
+  };
 
   const rootFolderBase = path
     ? path.basename(normDownloadPath.replace(/[\\/]+$/, ""))
@@ -686,7 +710,8 @@ function inspectLocalFolder(downloadPath, watchedEpisodes, options = {}) {
   for (const e of topEntries) {
     try {
       if (e && typeof e.isFile === "function" && e.isFile() && INCOMPLETE_FILE_RX.test(e.name)) {
-        incompleteCount += 1;
+        const fullIncPath = path ? path.join(normDownloadPath, e.name) : joinPosixPath(normDownloadPath, e.name);
+        recordIncompleteFile(e.name, fullIncPath);
       }
     } catch (_) {}
   }
@@ -718,7 +743,8 @@ function inspectLocalFolder(downloadPath, watchedEpisodes, options = {}) {
       try {
         if (typeof ent.isFile === "function" && ent.isFile()) {
           if (INCOMPLETE_FILE_RX.test(entName)) {
-            incompleteCount += 1;
+            const fullIncPath = path ? path.join(absDir, entName) : joinPosixPath(absDir, entName);
+            recordIncompleteFile(entName, fullIncPath);
             continue;
           }
           if (VIDEO_EXTENSIONS.includes(extnameLower(entName))) {
@@ -1101,6 +1127,7 @@ function inspectLocalFolder(downloadPath, watchedEpisodes, options = {}) {
       unnumberedMultipleVideos,
       hasBdmvStructure,
       incompleteCount,
+      incompleteFiles,
       subfolderStats: {
         totalInSubfolders,
         subfolderNames: Array.from(subfolderSet)

@@ -104,8 +104,54 @@ module.exports = String.raw`
   display:none;
 }
 .bm9-whatsnew-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding-top:2px;}
+.bm9-whatsnew-dismiss-hint{
+  font-size:11.5px;color:var(--bm7-ink-3);margin-left:auto;
+}
+.bm9-whatsnew-tip-btn{
+  display:inline-flex !important;align-items:center;gap:3px;
+  margin-left:5px;padding:1px 7px !important;height:auto !important;min-height:0 !important;
+  border-radius:999px !important;
+  border:1px dashed color-mix(in srgb,var(--bm7-accent) 45%,var(--bm7-line)) !important;
+  background:color-mix(in srgb,var(--bm7-accent) 7%,transparent) !important;
+  color:var(--bm7-accent) !important;
+  font-size:11px !important;font-weight:600 !important;line-height:1.45 !important;
+  cursor:pointer;vertical-align:baseline;box-shadow:none !important;
+  transition:background .15s ease,border-color .15s ease;
+}
+.bm9-whatsnew-tip-btn:hover,
+.bm9-whatsnew-tip-btn.is-open{
+  background:color-mix(in srgb,var(--bm7-accent) 15%,transparent) !important;
+  border-color:var(--bm7-accent) !important;
+}
+.bm9-step-popover{
+  position:fixed;z-index:10050;width:min(360px,calc(100vw - 24px));
+  padding:12px 14px;border-radius:12px;
+  border:1px solid color-mix(in srgb,var(--bm7-accent) 34%,var(--bm7-line));
+  background:var(--bm7-surface,var(--background-primary));
+  color:var(--bm7-ink,var(--text-normal));
+  box-shadow:0 12px 32px rgba(0,0,0,.18),0 2px 8px rgba(0,0,0,.08);
+  display:flex;flex-direction:column;gap:8px;
+  font-size:12px;line-height:1.55;
+}
+.bm9-step-popover-head{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  font-size:12.5px;font-weight:720;color:var(--bm7-ink);
+}
+.bm9-step-popover-entry{
+  padding:6px 9px;border-radius:8px;
+  background:color-mix(in srgb,var(--bm7-accent) 8%,var(--bm7-surface-2,var(--background-secondary)));
+  color:var(--bm7-ink);font-size:11.8px;line-height:1.5;
+}
+.bm9-step-popover-ol{
+  margin:0;padding-left:18px;display:flex;flex-direction:column;gap:4px;
+  color:var(--bm7-ink-2,var(--text-muted));font-size:11.8px;line-height:1.55;
+}
+.bm9-step-popover-foot{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:2px;
+}
 @media (max-width: 860px){
   .bm9-whatsnew-list{grid-template-columns:minmax(0,1fr);gap:6px;}
+  .bm9-whatsnew-dismiss-hint{margin-left:0;width:100%;}
 }
 @container bm7stage (min-width: 720px) and (max-width: 1079px){
   .bm7-area-side .bm7-panel-feed .bm7-feed-scroll{max-height:460px;overflow:auto;}

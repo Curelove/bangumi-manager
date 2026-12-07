@@ -2521,6 +2521,9 @@ function notifyCapsuleOfLiveGameChanges(plugin, newlyStartedGameIds, newlyStoppe
     }
 
     for (const gid of newlyStoppedGameIds) {
+      if (typeof capSvc.clearGameCapsuleDismissal === "function") {
+        capSvc.clearGameCapsuleDismissal(plugin, gid);
+      }
       if (capSvc.isCapsuleActiveForGame(plugin, gid)) {
         // If another game is still running, switch capsule to it; otherwise smoothly retire
         const nextLiveId = Array.from(rt.liveSessions.keys()).find((id) => id !== gid);

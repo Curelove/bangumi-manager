@@ -171,6 +171,41 @@ function execSyncSafe(...args) {
   return cp.execSync(...args);
 }
 
+function execAsyncSafe(cmd, options = {}) {
+  const cp = tryRequireNode("child_process");
+  if (!cp || typeof cp.exec !== "function") return Promise.resolve("");
+  return new Promise((resolve) => {
+    try {
+      cp.exec(
+        cmd,
+        Object.assign(
+          {
+            encoding: "utf8",
+            timeout: 1400,
+            windowsHide: true,
+            maxBuffer: 256 * 1024
+          },
+          options || {}
+        ),
+        (err, stdout) => {
+          if (err && !stdout) resolve("");
+          else resolve(String(stdout || ""));
+        }
+      );
+    } catch (_) {
+      resolve("");
+    }
+  });
+}
+
+const _qbCliStatusCache = { key: "", ts: 0, value: null };
+const _desktopExeCache = new Map();
+const _allDownloadersCache = { key: "", ts: 0, value: null };
+let _downloaderPreloadInFlight = null;
+const QB_CLI_CACHE_TTL_MS = 20000;
+const DESKTOP_EXE_CACHE_TTL_MS = 120000;
+const ALL_DOWNLOADERS_CACHE_TTL_MS = 25000;
+
 function spawnSafe(...args) {
   const cp = tryRequireNode("child_process");
   if (!cp || typeof cp.spawn !== "function") {
@@ -630,20 +665,31 @@ function probeWindowsUninstallRegistry(regKeys, exeRegex) {
   return "";
 }
 
-function detectQbittorrentCliStatus(plugin) {
-  const enabled = plugin?.settings?.enableQbittorrentIntegration !== false;
-  if (!enabled || !isDesktopNodeAvailable()) {
-    return {
-      enabled: enabled && isDesktopNodeAvailable(),
-      installed: false,
-      running: false,
-      pid: null,
-      exePath: "",
-      officialDownloadUrl: OFFICIAL_QBITTORRENT_URL,
-      mobileEnv: !isDesktopNodeAvailable()
-    };
+async function probeWindowsUninstallRegistryAsync(regKeys, exeRegex) {
+  if (!isWinPlatform()) return "";
+  const queries = [];
+  for (const rk of regKeys) {
+    for (const valName of ["DisplayIcon", "InstallLocation"]) {
+      queries.push({ rk, valName });
+    }
   }
+  const results = await Promise.all(
+    queries.map(({ rk, valName }) =>
+      execAsyncSafe(`reg query "${rk}" /v ${valName}`, { timeout: 1000 })
+    )
+  );
+  for (const regOut of results) {
+    const m = String(regOut || "").match(exeRegex);
+    if (m && m[1]) {
+      try {
+        if (fs.existsSync(m[1])) return path.normalize(m[1]);
+      } catch (_) {}
+    }
+  }
+  return "";
+}
 
+function getQbCliCandidatePaths(plugin) {
   const plat = typeof process !== "undefined" ? process.platform : "";
   const candidates = [];
   const customPath = String(plugin?.settings?.qbittorrentExecutablePath || "").trim();
@@ -672,8 +718,149 @@ function detectQbittorrentCliStatus(plugin) {
   } else {
     candidates.push("/usr/bin/qbittorrent", "/usr/local/bin/qbittorrent", "/snap/bin/qbittorrent");
   }
+  return candidates;
+}
 
-  let exePath = probeFirstExistingPath(candidates);
+function getQbCliCacheKey(plugin) {
+  const enabled = plugin?.settings?.enableQbittorrentIntegration !== false;
+  const customPath = String(plugin?.settings?.qbittorrentExecutablePath || "").trim();
+  return `${enabled ? 1 : 0}|${customPath}`;
+}
+
+/**
+ * 零子进程阻塞的即时 qB 状态读取：优先复用异步探测缓存，无缓存时仅做本地路径存在性快查（<1ms），绝不阻塞渲染线程
+ */
+function getCachedQbittorrentCliStatus(plugin) {
+  const enabled = plugin?.settings?.enableQbittorrentIntegration !== false;
+  if (!enabled || !isDesktopNodeAvailable()) {
+    return {
+      enabled: enabled && isDesktopNodeAvailable(),
+      installed: false,
+      running: false,
+      pid: null,
+      exePath: "",
+      officialDownloadUrl: OFFICIAL_QBITTORRENT_URL,
+      mobileEnv: !isDesktopNodeAvailable(),
+      fromCache: true
+    };
+  }
+  const cacheKey = getQbCliCacheKey(plugin);
+  if (_qbCliStatusCache.value && _qbCliStatusCache.key === cacheKey) {
+    return Object.assign({}, _qbCliStatusCache.value, { fromCache: true });
+  }
+  const exePath = probeFirstExistingPath(getQbCliCandidatePaths(plugin));
+  return {
+    enabled: true,
+    installed: Boolean(exePath),
+    running: false,
+    pid: null,
+    exePath,
+    officialDownloadUrl: OFFICIAL_QBITTORRENT_URL,
+    fromCache: false,
+    probing: true
+  };
+}
+
+async function detectQbittorrentCliStatusAsync(plugin, { forceRefresh = false } = {}) {
+  const enabled = plugin?.settings?.enableQbittorrentIntegration !== false;
+  if (!enabled || !isDesktopNodeAvailable()) {
+    return {
+      enabled: enabled && isDesktopNodeAvailable(),
+      installed: false,
+      running: false,
+      pid: null,
+      exePath: "",
+      officialDownloadUrl: OFFICIAL_QBITTORRENT_URL,
+      mobileEnv: !isDesktopNodeAvailable()
+    };
+  }
+  const cacheKey = getQbCliCacheKey(plugin);
+  if (
+    !forceRefresh &&
+    _qbCliStatusCache.value &&
+    _qbCliStatusCache.key === cacheKey &&
+    Date.now() - _qbCliStatusCache.ts < QB_CLI_CACHE_TTL_MS
+  ) {
+    return Object.assign({}, _qbCliStatusCache.value);
+  }
+
+  const plat = typeof process !== "undefined" ? process.platform : "";
+  let exePath = probeFirstExistingPath(getQbCliCandidatePaths(plugin));
+  if (!exePath && isWinPlatform()) {
+    exePath = await probeWindowsUninstallRegistryAsync(
+      [
+        "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\qBittorrent",
+        "HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\qBittorrent",
+        "HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\qBittorrent"
+      ],
+      /([A-Za-z]:\\[^"\r\n,]+qbittorrent\.exe)/i
+    );
+  } else if (!exePath && plat && plat !== "win32") {
+    const whichOut = String(await execAsyncSafe("which qbittorrent", { timeout: 1000 })).trim();
+    if (whichOut) {
+      try {
+        if (fs.existsSync(whichOut)) exePath = path.normalize(whichOut);
+      } catch (_) {}
+    }
+  }
+
+  let running = false;
+  let pid = null;
+  if (exePath && isWinPlatform()) {
+    const taskOut = await execAsyncSafe('tasklist /FI "IMAGENAME eq qbittorrent.exe" /FO CSV /NH', { timeout: 1500 });
+    const m = String(taskOut || "").match(/"qbittorrent\.exe","(\d+)"/i);
+    if (m && m[1]) {
+      running = true;
+      pid = Number(m[1]);
+    }
+  } else if (exePath && plat && plat !== "win32") {
+    const pgrepOut = String(await execAsyncSafe("pgrep -ix qbittorrent", { timeout: 1200 })).trim();
+    const firstPid = Number(pgrepOut.split(/\s+/)[0]);
+    if (Number.isFinite(firstPid) && firstPid > 0) {
+      running = true;
+      pid = firstPid;
+    }
+  }
+
+  const result = {
+    enabled: true,
+    installed: Boolean(exePath),
+    running,
+    pid,
+    exePath,
+    officialDownloadUrl: OFFICIAL_QBITTORRENT_URL
+  };
+  _qbCliStatusCache.key = cacheKey;
+  _qbCliStatusCache.ts = Date.now();
+  _qbCliStatusCache.value = result;
+  return Object.assign({}, result);
+}
+
+function detectQbittorrentCliStatus(plugin, { forceRefresh = false } = {}) {
+  const enabled = plugin?.settings?.enableQbittorrentIntegration !== false;
+  if (!enabled || !isDesktopNodeAvailable()) {
+    return {
+      enabled: enabled && isDesktopNodeAvailable(),
+      installed: false,
+      running: false,
+      pid: null,
+      exePath: "",
+      officialDownloadUrl: OFFICIAL_QBITTORRENT_URL,
+      mobileEnv: !isDesktopNodeAvailable()
+    };
+  }
+  const cacheKey = getQbCliCacheKey(plugin);
+  if (
+    !forceRefresh &&
+    _qbCliStatusCache.value &&
+    _qbCliStatusCache.key === cacheKey &&
+    Date.now() - _qbCliStatusCache.ts < QB_CLI_CACHE_TTL_MS
+  ) {
+    return Object.assign({}, _qbCliStatusCache.value);
+  }
+
+  const plat = typeof process !== "undefined" ? process.platform : "";
+  let exePath = probeFirstExistingPath(getQbCliCandidatePaths(plugin));
   if (!exePath && isWinPlatform()) {
     exePath = probeWindowsUninstallRegistry(
       [
@@ -728,7 +915,7 @@ function detectQbittorrentCliStatus(plugin) {
     } catch (_) {}
   }
 
-  return {
+  const result = {
     enabled: true,
     installed: Boolean(exePath),
     running,
@@ -736,6 +923,10 @@ function detectQbittorrentCliStatus(plugin) {
     exePath,
     officialDownloadUrl: OFFICIAL_QBITTORRENT_URL
   };
+  _qbCliStatusCache.key = cacheKey;
+  _qbCliStatusCache.ts = Date.now();
+  _qbCliStatusCache.value = result;
+  return result;
 }
 
 function detectDesktopClientExecutable(adapterId) {
@@ -854,6 +1045,104 @@ function detectDesktopClientExecutable(adapterId) {
   return "";
 }
 
+async function detectDesktopClientExecutableAsync(adapterId, { forceRefresh = false } = {}) {
+  if (!isDesktopNodeAvailable()) return "";
+  const id = String(adapterId || "").trim();
+  const cached = _desktopExeCache.get(id);
+  if (!forceRefresh && cached && Date.now() - cached.ts < DESKTOP_EXE_CACHE_TTL_MS) {
+    return cached.value;
+  }
+
+  const plat = typeof process !== "undefined" ? process.platform : "";
+  const env = getSafeEnv();
+  const drives = ["C:", "D:", "E:", "F:"];
+  const candidates = [];
+  let found = "";
+
+  if (id === "bitcomet") {
+    if (plat === "win32") {
+      for (const d of drives) {
+        try { if (!fs.existsSync(`${d}/`)) continue; } catch (_) { continue; }
+        candidates.push(
+          `${d}/Program Files/BitComet/BitComet.exe`,
+          `${d}/Program Files (x86)/BitComet/BitComet.exe`,
+          `${d}/BitComet/BitComet.exe`
+        );
+      }
+      if (env.LOCALAPPDATA) candidates.push(path.join(env.LOCALAPPDATA, "Programs/BitComet/BitComet.exe"));
+    } else if (plat === "darwin") {
+      candidates.push("/Applications/BitComet.app");
+    }
+    found =
+      probeFirstExistingPath(candidates) ||
+      (await probeWindowsUninstallRegistryAsync(
+        [
+          "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\BitComet_x64",
+          "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\BitComet",
+          "HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\BitComet"
+        ],
+        /([A-Za-z]:\\[^"\r\n,]+BitComet\.exe)/i
+      ));
+  } else if (id === "thunder") {
+    if (plat === "win32") {
+      for (const d of drives) {
+        try { if (!fs.existsSync(`${d}/`)) continue; } catch (_) { continue; }
+        candidates.push(
+          `${d}/Program Files (x86)/Thunder Network/Thunder/Program/ThunderStart.exe`,
+          `${d}/Program Files (x86)/Thunder Network/Thunder/Program/Thunder.exe`,
+          `${d}/Program Files/Thunder Network/Thunder/Program/ThunderStart.exe`,
+          `${d}/Thunder/Program/ThunderStart.exe`,
+          `${d}/Thunder/Program/Thunder.exe`
+        );
+      }
+    } else if (plat === "darwin") {
+      candidates.push("/Applications/Thunder.app");
+    }
+    found =
+      probeFirstExistingPath(candidates) ||
+      (await probeWindowsUninstallRegistryAsync(
+        [
+          "HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\thunder_is1",
+          "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Thunder"
+        ],
+        /([A-Za-z]:\\[^"\r\n,]+Thunder(?:Start)?\.exe)/i
+      ));
+  } else if (id === "fdm") {
+    if (plat === "win32") {
+      for (const d of drives) {
+        try { if (!fs.existsSync(`${d}/`)) continue; } catch (_) { continue; }
+        candidates.push(
+          `${d}/Program Files/Softdeluxe/Free Download Manager/fdm.exe`,
+          `${d}/Program Files (x86)/Softdeluxe/Free Download Manager/fdm.exe`,
+          `${d}/Free Download Manager/fdm.exe`
+        );
+      }
+      if (env.LOCALAPPDATA) candidates.push(path.join(env.LOCALAPPDATA, "Softdeluxe/Free Download Manager/fdm.exe"));
+    } else if (plat === "darwin") {
+      candidates.push("/Applications/Free Download Manager.app");
+    }
+    found = probeFirstExistingPath(candidates);
+  } else if (id === "motrix_app") {
+    if (plat === "win32") {
+      for (const d of drives) {
+        try { if (!fs.existsSync(`${d}/`)) continue; } catch (_) { continue; }
+        candidates.push(
+          `${d}/Program Files/Motrix/Motrix.exe`,
+          `${d}/Program Files (x86)/Motrix/Motrix.exe`,
+          `${d}/Motrix/Motrix.exe`
+        );
+      }
+      if (env.LOCALAPPDATA) candidates.push(path.join(env.LOCALAPPDATA, "Programs/Motrix/Motrix.exe"));
+    } else if (plat === "darwin") {
+      candidates.push("/Applications/Motrix.app");
+    }
+    found = probeFirstExistingPath(candidates);
+  }
+
+  _desktopExeCache.set(id, { ts: Date.now(), value: found });
+  return found;
+}
+
 /**
  * 测试 RPC / WebUI / 本机下载器连接状态
  */
@@ -862,7 +1151,7 @@ async function testDownloaderConnection(plugin, adapterId, cfg = {}) {
   const id = String(adapterId || "").trim();
 
   if (id === "qb_cli") {
-    const st = detectQbittorrentCliStatus(plugin);
+    const st = await detectQbittorrentCliStatusAsync(plugin, { forceRefresh: Boolean(cfg.forceRefresh) });
     if (!st.installed) {
       return {
         ok: false,
@@ -993,7 +1282,7 @@ async function testDownloaderConnection(plugin, adapterId, cfg = {}) {
   }
 
   if (id === "bitcomet" || id === "thunder" || id === "fdm") {
-    const exePath = detectDesktopClientExecutable(id);
+    const exePath = await detectDesktopClientExecutableAsync(id, { forceRefresh: Boolean(cfg.forceRefresh) });
     const meta = getDownloaderMeta(id);
     return {
       ok: Boolean(exePath),
@@ -1014,8 +1303,25 @@ async function testDownloaderConnection(plugin, adapterId, cfg = {}) {
   };
 }
 
+function getAllDownloadersCacheKey(plugin, probeRpc) {
+  return [
+    getQbCliCacheKey(plugin),
+    getEffectiveQbWebUiUrl(plugin),
+    getEffectiveAria2RpcUrl(plugin),
+    probeRpc ? 1 : 0
+  ].join("|");
+}
+
+function getCachedAllDownloaders(plugin) {
+  if (isMobileEnv() || !isDesktopNodeAvailable()) return null;
+  if (_allDownloadersCache.value && Array.isArray(_allDownloadersCache.value)) {
+    return _allDownloadersCache.value.slice();
+  }
+  return null;
+}
+
 /**
- * 并发探测本机所有可用下载工具（快速轻量，绝不阻塞主线程）
+ * 并发探测本机所有可用下载工具（100% 异步零阻塞 + TTL 缓存，绝不卡主线程）
  */
 async function detectAllDownloaders(plugin, options = {}) {
   const mobile = isMobileEnv() || !isDesktopNodeAvailable();
@@ -1031,24 +1337,31 @@ async function detectAllDownloaders(plugin, options = {}) {
     }));
   }
 
-  const qbCli = detectQbittorrentCliStatus(plugin);
-  const motrixExe = detectDesktopClientExecutable("motrix_app");
-  const bitcometExe = detectDesktopClientExecutable("bitcomet");
-  const thunderExe = detectDesktopClientExecutable("thunder");
-  const fdmExe = detectDesktopClientExecutable("fdm");
-
   const probeRpc = options.probeNetwork !== false;
-  let aria2Probe = { ok: false, version: "" };
-  let qbWebUiProbe = { ok: false, version: "" };
-
-  if (probeRpc) {
-    const [aRes, qRes] = await Promise.all([
-      testDownloaderConnection(plugin, "aria2_rpc", { timeoutMs: 900 }).catch(() => ({ ok: false })),
-      testDownloaderConnection(plugin, "qb_webui", { timeoutMs: 900 }).catch(() => ({ ok: false }))
-    ]);
-    aria2Probe = aRes || { ok: false };
-    qbWebUiProbe = qRes || { ok: false };
+  const forceRefresh = Boolean(options.forceRefresh);
+  const cacheKey = getAllDownloadersCacheKey(plugin, probeRpc);
+  if (
+    !forceRefresh &&
+    _allDownloadersCache.value &&
+    _allDownloadersCache.key === cacheKey &&
+    Date.now() - _allDownloadersCache.ts < ALL_DOWNLOADERS_CACHE_TTL_MS
+  ) {
+    return _allDownloadersCache.value.slice();
   }
+
+  const [qbCli, motrixExe, bitcometExe, thunderExe, fdmExe, aria2Probe, qbWebUiProbe] = await Promise.all([
+    detectQbittorrentCliStatusAsync(plugin, { forceRefresh }).catch(() => getCachedQbittorrentCliStatus(plugin)),
+    detectDesktopClientExecutableAsync("motrix_app", { forceRefresh }).catch(() => ""),
+    detectDesktopClientExecutableAsync("bitcomet", { forceRefresh }).catch(() => ""),
+    detectDesktopClientExecutableAsync("thunder", { forceRefresh }).catch(() => ""),
+    detectDesktopClientExecutableAsync("fdm", { forceRefresh }).catch(() => ""),
+    probeRpc
+      ? testDownloaderConnection(plugin, "aria2_rpc", { timeoutMs: 900 }).catch(() => ({ ok: false }))
+      : Promise.resolve({ ok: false, version: "" }),
+    probeRpc
+      ? testDownloaderConnection(plugin, "qb_webui", { timeoutMs: 900 }).catch(() => ({ ok: false }))
+      : Promise.resolve({ ok: false, version: "" })
+  ]);
 
   const results = DOWNLOADER_CATALOG.map((meta) => {
     if (meta.id === "qb_cli") {
@@ -1146,7 +1459,27 @@ async function detectAllDownloaders(plugin, options = {}) {
     };
   });
 
+  _allDownloadersCache.key = cacheKey;
+  _allDownloadersCache.ts = Date.now();
+  _allDownloadersCache.value = results.slice();
   return results;
+}
+
+/**
+ * 静默预热本机下载器与 WebUI 探测缓存（仅在空闲时调用，避免首次点击下载弹窗卡顿）
+ */
+function preloadDownloaderCache(plugin) {
+  if (isMobileEnv() || !isDesktopNodeAvailable()) return Promise.resolve(null);
+  if (_allDownloadersCache.value && Date.now() - _allDownloadersCache.ts < ALL_DOWNLOADERS_CACHE_TTL_MS) {
+    return Promise.resolve(_allDownloadersCache.value.slice());
+  }
+  if (_downloaderPreloadInFlight) return _downloaderPreloadInFlight;
+  _downloaderPreloadInFlight = detectAllDownloaders(plugin, { probeNetwork: true })
+    .catch(() => null)
+    .finally(() => {
+      _downloaderPreloadInFlight = null;
+    });
+  return _downloaderPreloadInFlight;
 }
 
 /**
@@ -1593,6 +1926,541 @@ async function dispatchDownloadTargets(plugin, item, rawTargets, options = {}) {
   return { ok: false, adapterId, reason: "未知的下载器类型" };
 }
 
+/* ============================== 实时下载进度与卡种/异常状态遥测引擎 ============================== */
+
+const _qbSidCache = new Map(); // baseUrl -> { cookie, ts }
+const _qbWebUiOfflineCache = new Map(); // baseUrl -> ts
+const QB_SID_TTL_MS = 8 * 60 * 1000;
+const QB_OFFLINE_BACKOFF_MS = 45 * 1000;
+
+function resetQbWebUiProbeCache(baseUrl = "") {
+  if (baseUrl) {
+    _qbWebUiOfflineCache.delete(baseUrl);
+    _qbSidCache.delete(baseUrl);
+  } else {
+    _qbWebUiOfflineCache.clear();
+    _qbSidCache.clear();
+  }
+}
+
+function formatTransferSpeed(bytesPerSec) {
+  const n = Number(bytesPerSec) || 0;
+  if (n <= 0) return "0 B/s";
+  if (n < 1024) return `${Math.round(n)} B/s`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(n < 100 * 1024 ? 1 : 0)} KB/s`;
+  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(2)} MB/s`;
+  return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB/s`;
+}
+
+function formatTransferEta(etaSeconds) {
+  const s = Number(etaSeconds);
+  if (!Number.isFinite(s) || s <= 0 || s >= 8640000) return "";
+  if (s < 60) return `约 ${Math.round(s)} 秒`;
+  if (s < 3600) {
+    const m = Math.floor(s / 60);
+    const rem = Math.round(s % 60);
+    return rem > 0 && m < 10 ? `约 ${m} 分 ${rem} 秒` : `约 ${m} 分钟`;
+  }
+  const h = Math.floor(s / 3600);
+  const m = Math.round((s % 3600) / 60);
+  if (h >= 24) return `约 ${Math.round(h / 24)} 天`;
+  return m > 0 ? `约 ${h} 小时 ${m} 分` : `约 ${h} 小时`;
+}
+
+function classifyQbTorrentState(rawState, torrentObj = {}) {
+  const st = String(rawState || "").trim();
+  const progress = Math.max(0, Math.min(1, Number(torrentObj.progress) || 0));
+  const pct = Math.round(progress * 100);
+  const dlSpeed = Math.max(0, Number(torrentObj.dlspeed) || 0);
+  const upSpeed = Math.max(0, Number(torrentObj.upspeed) || 0);
+  const rawEta = Number(torrentObj.eta);
+  const etaSec = Number.isFinite(rawEta) && rawEta > 0 && rawEta < 8640000 ? rawEta : null;
+  const seeds = Math.max(0, Number(torrentObj.num_seeds) || 0);
+  const totalSeeds = Math.max(seeds, Number(torrentObj.num_complete) || 0);
+  const peers = Math.max(0, Number(torrentObj.num_leechs) || 0);
+  const sizeBytes = Math.max(0, Number(torrentObj.total_size ?? torrentObj.size) || 0);
+  const downloadedBytes = Math.max(0, Number(torrentObj.completed ?? torrentObj.downloaded) || Math.round(sizeBytes * progress));
+
+  let status = "unknown";
+  let label = "处理中";
+  let tone = "info";
+  let detail = "";
+  let canPause = false;
+  let canResume = false;
+  let canReannounce = false;
+
+  if (
+    st === "uploading" ||
+    st === "stalledUP" ||
+    st === "pausedUP" ||
+    st === "stoppedUP" ||
+    st === "forcedUP" ||
+    st === "queuedUP" ||
+    st === "checkingUP" ||
+    progress >= 0.9999
+  ) {
+    status = "completed";
+    label = "已完成";
+    tone = "ok";
+    detail = upSpeed > 0 ? `已下完 · 做种中 (${formatTransferSpeed(upSpeed)})` : "已完成下载，等待目录刷新";
+  } else if (st === "error" || st === "missingFiles") {
+    status = "error";
+    label = st === "missingFiles" ? "文件缺失" : "下载出错";
+    tone = "err";
+    detail = st === "missingFiles" ? "目标文件被移动或删除，请在 qBittorrent 核查路径" : "客户端报告任务异常，请检查磁盘空间或权限";
+    canResume = true;
+  } else if (st === "metaDL" || st === "forcedMetaDL") {
+    status = "metadata";
+    label = "拉取元数据";
+    tone = "info";
+    detail = "正在从磁力网络拉取种子信息，如长期卡住可尝试重连节点或换其他字幕组";
+    canPause = true;
+    canReannounce = true;
+  } else if (st === "pausedDL" || st === "stoppedDL") {
+    status = "paused";
+    label = pct > 0 ? `已暂停 ${pct}%` : "已暂停";
+    tone = "warn";
+    detail = pct > 0 ? `任务已在 qBittorrent 暂停（已完成 ${pct}%）` : "任务已暂停，点击继续即可恢复下载";
+    canResume = true;
+  } else if (st === "stalledDL" || ((st === "downloading" || st === "forcedDL") && dlSpeed === 0 && seeds === 0)) {
+    status = "stalled";
+    label = pct > 0 ? `无速度 ${pct}%` : "无速度 · 卡种";
+    tone = "warn";
+    detail =
+      totalSeeds === 0
+        ? "当前 0 做种 · 0 B/s，可能已断种，建议重连节点或切换其他字幕组"
+        : `当前 0 B/s（连入 ${seeds}/${totalSeeds} 做种 · ${peers} 节点），可能正在排队等待连接`;
+    canPause = true;
+    canReannounce = true;
+  } else if (st === "downloading" || st === "forcedDL") {
+    status = "downloading";
+    label = `下载中 ${pct}%`;
+    tone = "active";
+    const etaTxt = formatTransferEta(etaSec);
+    detail = [formatTransferSpeed(dlSpeed), etaTxt, seeds > 0 ? `${seeds} 做种` : ""].filter(Boolean).join(" · ");
+    canPause = true;
+  } else if (st === "queuedDL" || st === "allocating" || st === "checkingDL" || st === "checkingResumeData" || st === "moving") {
+    status = "queued";
+    label = st === "checkingDL" || st === "checkingResumeData" ? `校验中 ${pct}%` : st === "moving" ? "移动文件中" : "队列等待";
+    tone = "info";
+    detail = st === "queuedDL" ? "在 qBittorrent 队列中等待槽位" : "正在准备或校验本地文件";
+    canPause = true;
+  } else {
+    status = "downloading";
+    label = pct > 0 ? `下载中 ${pct}%` : "下载中";
+    tone = "active";
+    detail = dlSpeed > 0 ? formatTransferSpeed(dlSpeed) : st || "客户端处理中";
+    canPause = true;
+  }
+
+  return {
+    channel: "qb_webui",
+    id: String(torrentObj.hash || "").trim().toLowerCase(),
+    hash: String(torrentObj.hash || "").trim().toLowerCase(),
+    name: String(torrentObj.name || "").trim(),
+    savePath: String(torrentObj.save_path || torrentObj.content_path || "").trim(),
+    rawState: st,
+    status,
+    label,
+    tone,
+    detail,
+    progress,
+    pct,
+    dlSpeed,
+    upSpeed,
+    etaSec,
+    seeds,
+    totalSeeds,
+    peers,
+    sizeBytes,
+    downloadedBytes,
+    canPause,
+    canResume,
+    canReannounce
+  };
+}
+
+function classifyAria2TaskState(taskObj = {}) {
+  const st = String(taskObj.status || "").trim().toLowerCase();
+  const totalBytes = Math.max(0, Number(taskObj.totalLength) || 0);
+  const doneBytes = Math.max(0, Number(taskObj.completedLength) || 0);
+  const progress = totalBytes > 0 ? Math.max(0, Math.min(1, doneBytes / totalBytes)) : st === "complete" ? 1 : 0;
+  const pct = Math.round(progress * 100);
+  const dlSpeed = Math.max(0, Number(taskObj.downloadSpeed) || 0);
+  const seeds = Math.max(0, Number(taskObj.numSeeders) || 0);
+  const peers = Math.max(0, Number(taskObj.connections) || 0);
+  const etaSec = dlSpeed > 0 && totalBytes > doneBytes ? Math.round((totalBytes - doneBytes) / dlSpeed) : null;
+  const firstFile = Array.isArray(taskObj.files) && taskObj.files[0] ? String(taskObj.files[0].path || "") : "";
+  const btName = String(taskObj.bittorrent?.info?.name || "").trim();
+  const baseFileName = firstFile ? firstFile.split(/[\\/]/).pop() || "" : "";
+  const name = btName || baseFileName || String(taskObj.gid || "");
+  const isMetadata = Boolean(taskObj.infoHash && totalBytes === 0 && st === "active");
+
+  let status = "unknown";
+  let label = "处理中";
+  let tone = "info";
+  let detail = "";
+  let canPause = false;
+  let canResume = false;
+
+  if (st === "complete" || (totalBytes > 0 && progress >= 0.9999)) {
+    status = "completed";
+    label = "已完成";
+    tone = "ok";
+    detail = "已完成下载，等待目录刷新";
+  } else if (st === "error") {
+    status = "error";
+    label = "下载出错";
+    tone = "err";
+    detail = String(taskObj.errorMessage || "Aria2 / Motrix 报告下载出错");
+  } else if (st === "paused") {
+    status = "paused";
+    label = pct > 0 ? `已暂停 ${pct}%` : "已暂停";
+    tone = "warn";
+    detail = pct > 0 ? `任务已暂停（已完成 ${pct}%）` : "任务已暂停，点击继续即可恢复";
+    canResume = true;
+  } else if (st === "waiting") {
+    status = "queued";
+    label = "队列等待";
+    tone = "info";
+    detail = "在 Motrix / Aria2 队列中等待开始";
+    canPause = true;
+  } else if (isMetadata) {
+    status = "metadata";
+    label = "拉取元数据";
+    tone = "info";
+    detail = "正在从磁力网络拉取种子信息";
+    canPause = true;
+  } else if (st === "active" && dlSpeed === 0 && seeds === 0) {
+    status = "stalled";
+    label = pct > 0 ? `无速度 ${pct}%` : "无速度 · 卡种";
+    tone = "warn";
+    detail = "当前 0 B/s · 0 做种，可能暂时无节点响应";
+    canPause = true;
+  } else if (st === "active") {
+    status = "downloading";
+    label = `下载中 ${pct}%`;
+    tone = "active";
+    const etaTxt = formatTransferEta(etaSec);
+    detail = [formatTransferSpeed(dlSpeed), etaTxt, seeds > 0 ? `${seeds} 做种` : ""].filter(Boolean).join(" · ");
+    canPause = true;
+  } else {
+    status = "unknown";
+    label = st || "已移除";
+    tone = "info";
+    detail = "";
+  }
+
+  return {
+    channel: "aria2_rpc",
+    id: String(taskObj.gid || ""),
+    hash: String(taskObj.infoHash || "").trim().toLowerCase(),
+    name,
+    savePath: String(taskObj.dir || "").trim(),
+    rawState: st,
+    status,
+    label,
+    tone,
+    detail,
+    progress,
+    pct,
+    dlSpeed,
+    upSpeed: Math.max(0, Number(taskObj.uploadSpeed) || 0),
+    etaSec,
+    seeds,
+    totalSeeds: seeds,
+    peers,
+    sizeBytes: totalBytes,
+    downloadedBytes: doneBytes,
+    canPause,
+    canResume,
+    canReannounce: false
+  };
+}
+
+async function ensureQbWebUiSessionCookie(plugin, baseUrl, options = {}) {
+  const cached = _qbSidCache.get(baseUrl);
+  if (cached && Date.now() - cached.ts < QB_SID_TTL_MS && !options.forceRelogin) {
+    return { ok: true, cookie: cached.cookie };
+  }
+  const username = options.username !== undefined ? options.username : plugin?.settings?.qbWebUiUsername || "";
+  const password = options.password !== undefined ? options.password : plugin?.settings?.qbWebUiPassword || "";
+  if (!username && !password) {
+    return { ok: true, cookie: "" };
+  }
+  const loginRes = await loginQbWebUi(baseUrl, username, password, Number(options.timeoutMs) || 3000);
+  if (loginRes.ok) {
+    _qbSidCache.set(baseUrl, { cookie: loginRes.cookie, ts: Date.now() });
+    return { ok: true, cookie: loginRes.cookie };
+  }
+  return loginRes;
+}
+
+async function queryQbWebUiTorrents(plugin, options = {}) {
+  const baseUrl = getEffectiveQbWebUiUrl(plugin, options);
+  if (!/^https?:\/\//i.test(baseUrl)) {
+    return { ok: false, channel: "qb_webui", webuiReachable: false, error: "WebUI 地址无效", tasks: [] };
+  }
+  const timeoutMs = Number(options.timeoutMs) || 2600;
+  try {
+    let authRes = await ensureQbWebUiSessionCookie(plugin, baseUrl, { timeoutMs });
+    if (!authRes.ok) {
+      return { ok: false, channel: "qb_webui", webuiReachable: true, needsAuth: true, error: authRes.error, tasks: [] };
+    }
+    let cookie = authRes.cookie || "";
+    const reqUrl = `${baseUrl}/api/v2/torrents/info`;
+    let resp = await sendDownloaderHttpRequest({
+      url: reqUrl,
+      method: "GET",
+      headers: cookie ? { Cookie: cookie, Referer: baseUrl } : { Referer: baseUrl },
+      timeoutMs
+    });
+    if (resp.status === 403 || resp.status === 401) {
+      _qbSidCache.delete(baseUrl);
+      const username = options.username !== undefined ? options.username : plugin?.settings?.qbWebUiUsername || "";
+      const password = options.password !== undefined ? options.password : plugin?.settings?.qbWebUiPassword || "";
+      if (!username && !password) {
+        return {
+          ok: false,
+          channel: "qb_webui",
+          webuiReachable: true,
+          needsAuth: true,
+          error: "qBittorrent WebUI 需要登录验证（请填写账号密码，或在 qB 设置勾选“对本地主机跳过验证”）",
+          tasks: []
+        };
+      }
+      authRes = await ensureQbWebUiSessionCookie(plugin, baseUrl, { timeoutMs, forceRelogin: true });
+      if (!authRes.ok) {
+        return { ok: false, channel: "qb_webui", webuiReachable: true, needsAuth: true, error: authRes.error, tasks: [] };
+      }
+      cookie = authRes.cookie || "";
+      resp = await sendDownloaderHttpRequest({
+        url: reqUrl,
+        method: "GET",
+        headers: cookie ? { Cookie: cookie, Referer: baseUrl } : { Referer: baseUrl },
+        timeoutMs
+      });
+    }
+    if (resp.status >= 200 && resp.status < 300) {
+      _qbWebUiOfflineCache.delete(baseUrl);
+      let list = [];
+      try {
+        const parsed = JSON.parse(resp.text || "[]");
+        if (Array.isArray(parsed)) list = parsed;
+      } catch (_) {}
+      const tasks = list.map((t) => classifyQbTorrentState(t?.state, t));
+      return {
+        ok: true,
+        channel: options.opportunistic ? "qb_webui_auto" : "qb_webui",
+        webuiReachable: true,
+        tasks
+      };
+    }
+    return {
+      ok: false,
+      channel: "qb_webui",
+      webuiReachable: true,
+      error: `qB WebUI 返回异常状态（HTTP ${resp.status}）`,
+      tasks: []
+    };
+  } catch (err) {
+    _qbWebUiOfflineCache.set(baseUrl, Date.now());
+    return {
+      ok: false,
+      channel: "qb_webui",
+      webuiReachable: false,
+      error: err?.message || "无法连接 qBittorrent WebUI",
+      tasks: []
+    };
+  }
+}
+
+async function queryAria2RpcTasks(plugin, options = {}) {
+  const rpcUrl = getEffectiveAria2RpcUrl(plugin, options);
+  const secret = options.secret !== undefined ? options.secret : plugin?.settings?.aria2RpcSecret || "";
+  if (!/^https?:\/\//i.test(rpcUrl)) {
+    return { ok: false, channel: "aria2_rpc", error: "RPC 地址无效", tasks: [] };
+  }
+  const cleanSecret = String(secret || "").trim();
+  const keys = [
+    "gid",
+    "status",
+    "totalLength",
+    "completedLength",
+    "downloadSpeed",
+    "uploadSpeed",
+    "infoHash",
+    "numSeeders",
+    "connections",
+    "dir",
+    "files",
+    "bittorrent",
+    "errorCode",
+    "errorMessage"
+  ];
+  const makeCall = (id, method, extraParams) => ({
+    jsonrpc: "2.0",
+    id,
+    method,
+    params: cleanSecret ? [`token:${cleanSecret}`, ...extraParams] : extraParams
+  });
+  const batch = [
+    makeCall("a", "aria2.tellActive", [keys]),
+    makeCall("w", "aria2.tellWaiting", [0, 80, keys]),
+    makeCall("s", "aria2.tellStopped", [0, 50, keys])
+  ];
+  try {
+    const resp = await sendDownloaderHttpRequest({
+      url: rpcUrl,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(batch),
+      timeoutMs: Number(options.timeoutMs) || 2600
+    });
+    if (resp.status < 200 || resp.status >= 300) {
+      return { ok: false, channel: "aria2_rpc", error: `RPC HTTP ${resp.status}`, tasks: [] };
+    }
+    const parsed = JSON.parse(resp.text || "[]");
+    const arr = Array.isArray(parsed) ? parsed : [parsed];
+    const tasks = [];
+    let rpcErr = "";
+    for (const item of arr) {
+      if (item && item.error) {
+        rpcErr = item.error.message || "RPC 错误";
+        continue;
+      }
+      if (item && Array.isArray(item.result)) {
+        for (const rawTask of item.result) {
+          if (rawTask) tasks.push(classifyAria2TaskState(rawTask));
+        }
+      }
+    }
+    if (tasks.length === 0 && rpcErr) {
+      return { ok: false, channel: "aria2_rpc", error: rpcErr, tasks: [] };
+    }
+    return { ok: true, channel: "aria2_rpc", tasks };
+  } catch (err) {
+    return { ok: false, channel: "aria2_rpc", error: err?.message || "无法连接 Motrix / Aria2 RPC", tasks: [] };
+  }
+}
+
+async function queryLiveDownloadTasks(plugin, options = {}) {
+  const adapterId = String(options.adapterId || resolveActiveDownloaderId(plugin, options.item, options.detectedList) || "");
+  if (adapterId === "aria2_rpc") {
+    return await queryAria2RpcTasks(plugin, options);
+  }
+  if (adapterId === "qb_webui") {
+    return await queryQbWebUiTorrents(plugin, options);
+  }
+  if (adapterId === "qb_cli" && options.allowOpportunisticQbWebUi !== false && isDesktopNodeAvailable()) {
+    const baseUrl = getEffectiveQbWebUiUrl(plugin, options);
+    const offlineAt = _qbWebUiOfflineCache.get(baseUrl) || 0;
+    if (!options.forceProbe && offlineAt > 0 && Date.now() - offlineAt < QB_OFFLINE_BACKOFF_MS) {
+      return {
+        ok: false,
+        channel: "qb_cli_no_webui",
+        webuiReachable: false,
+        cachedOffline: true,
+        tasks: []
+      };
+    }
+    const probeRes = await queryQbWebUiTorrents(plugin, {
+      ...options,
+      opportunistic: true,
+      timeoutMs: Number(options.timeoutMs) || 1200
+    });
+    if (probeRes.ok) return probeRes;
+    return {
+      ok: false,
+      channel: probeRes.needsAuth ? "qb_webui_auth" : "qb_cli_no_webui",
+      webuiReachable: Boolean(probeRes.webuiReachable),
+      needsAuth: Boolean(probeRes.needsAuth),
+      error: probeRes.error || "",
+      tasks: []
+    };
+  }
+  return { ok: false, channel: "unsupported", webuiReachable: false, tasks: [] };
+}
+
+async function controlLiveDownloadTask(plugin, channel, taskIdOrHash, action, options = {}) {
+  const ch = String(channel || "");
+  const id = String(taskIdOrHash || "").trim();
+  const act = String(action || "").trim().toLowerCase();
+  if (!id || !act) return { ok: false, error: "参数不完整" };
+
+  if (ch === "qb_webui" || ch === "qb_webui_auto") {
+    const baseUrl = getEffectiveQbWebUiUrl(plugin, options);
+    const authRes = await ensureQbWebUiSessionCookie(plugin, baseUrl, { timeoutMs: 3000 });
+    if (!authRes.ok) return { ok: false, error: authRes.error };
+    const headers = {
+      "Content-Type": "application/x-www-form-urlencoded",
+      Referer: baseUrl,
+      ...(authRes.cookie ? { Cookie: authRes.cookie } : {})
+    };
+    const body = `hashes=${encodeURIComponent(id)}`;
+    const endpoints =
+      act === "pause"
+        ? ["/api/v2/torrents/stop", "/api/v2/torrents/pause"]
+        : act === "resume"
+        ? ["/api/v2/torrents/start", "/api/v2/torrents/resume"]
+        : act === "reannounce"
+        ? ["/api/v2/torrents/reannounce"]
+        : [];
+    if (endpoints.length === 0) return { ok: false, error: "不支持的操作" };
+    let lastStatus = 0;
+    for (const ep of endpoints) {
+      try {
+        const resp = await sendDownloaderHttpRequest({
+          url: `${baseUrl}${ep}`,
+          method: "POST",
+          headers,
+          body,
+          timeoutMs: 3500
+        });
+        lastStatus = resp.status;
+        if (resp.status >= 200 && resp.status < 300) {
+          return { ok: true };
+        }
+        if (resp.status !== 404) break;
+      } catch (err) {
+        return { ok: false, error: err?.message || "操作请求失败" };
+      }
+    }
+    return { ok: false, error: `qBittorrent 拒绝操作（HTTP ${lastStatus || 0}）` };
+  }
+
+  if (ch === "aria2_rpc") {
+    const rpcUrl = getEffectiveAria2RpcUrl(plugin, options);
+    const secret = String(options.secret !== undefined ? options.secret : plugin?.settings?.aria2RpcSecret || "").trim();
+    const method = act === "pause" ? "aria2.pause" : act === "resume" ? "aria2.unpause" : "";
+    if (!method) return { ok: false, error: "不支持的操作" };
+    const payload = {
+      jsonrpc: "2.0",
+      id: `bm-ctl-${Date.now()}`,
+      method,
+      params: secret ? [`token:${secret}`, id] : [id]
+    };
+    try {
+      const resp = await sendDownloaderHttpRequest({
+        url: rpcUrl,
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        timeoutMs: 3500
+      });
+      const json = JSON.parse(resp.text || "{}");
+      if (resp.status >= 200 && resp.status < 300 && json && json.result) {
+        return { ok: true };
+      }
+      return { ok: false, error: json?.error?.message || `HTTP ${resp.status}` };
+    } catch (err) {
+      return { ok: false, error: err?.message || "RPC 请求失败" };
+    }
+  }
+
+  return { ok: false, error: "当前下载模式不支持远程控制任务" };
+}
+
 /* ============================== 100% 动态实证规格快筛与智能推荐排序 ============================== */
 
 const FACET_LABELS = Object.freeze({
@@ -1836,11 +2704,22 @@ module.exports = {
   buildAria2AddUriPayload,
   buildQbWebUiAddRequest,
   detectQbittorrentCliStatus,
+  detectQbittorrentCliStatusAsync,
+  getCachedQbittorrentCliStatus,
+  getCachedAllDownloaders,
+  preloadDownloaderCache,
   detectAllDownloaders,
   testDownloaderConnection,
   resolveActiveDownloaderId,
   getDownloaderActionCopy,
   dispatchDownloadTargets,
+  formatTransferSpeed,
+  formatTransferEta,
+  classifyQbTorrentState,
+  classifyAria2TaskState,
+  queryLiveDownloadTasks,
+  controlLiveDownloadTask,
+  resetQbWebUiProbeCache,
   detectLangBucket,
   detectResolutionBucket,
   detectContainerBucket,

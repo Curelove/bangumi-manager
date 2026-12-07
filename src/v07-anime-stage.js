@@ -159,7 +159,7 @@ function openAnimeInsightsDrawer(hostRoot, ctx, initialTab = "personal") {
   const drawer = h("div.bm7-root.bm7-drawer", {
     attr: {
       role: "dialog",
-      "aria-label": "看番档案详情",
+      "aria-label": "看番记录详情",
       "data-bm7-theme": themeAttr,
       "data-bm7-motion": motionAttr,
       "data-bm7-motion-tier": motionTierAttr
@@ -219,11 +219,11 @@ function openAnimeInsightsDrawer(hostRoot, ctx, initialTab = "personal") {
   );
 
   const posterBtn = actions.openCurationPoster
-    ? button("生成策展海报", {
+    ? button("生成分享长图", {
         icon: "image",
         variant: "primary",
         cls: "bm100-ins-poster-btn",
-        title: "将本季、年度或殿堂藏品生成为私人博物馆出版物风格 2x 高清长图",
+        title: "将本季、年度或高分作品生成为 6 款风格超清 PNG 分享长图",
         onClick: () => {
           close(false);
           actions.openCurationPoster();
@@ -235,7 +235,7 @@ function openAnimeInsightsDrawer(hostRoot, ctx, initialTab = "personal") {
   wrap.append(
     h("header.bm7-ins-head", [
       h("div.bm7-ins-title-row", [
-        h("h3.bm7-ins-title", { text: "看番档案详情" }),
+        h("h3.bm7-ins-title", { text: "看番记录详情" }),
         posterBtn
       ]),
       h("p.bm7-ins-sub", { text: "点击状态分段条可原地展开作品预览；带 ↗ 标记的筛选项将离开当前页，前往「全部番剧」查看结果。" }),
@@ -1188,7 +1188,7 @@ function renderAnimeStage(host, ctx) {
 
         if (actions.openRelations) {
           box.appendChild(
-            menuItem("wand", "六馆巡礼图谱（主创、角色与音声）", () => {
+            menuItem("wand", "查看作品关联（主创、角色与音声）", () => {
               close();
               actions.openRelations(item);
             })
@@ -1948,7 +1948,7 @@ function renderAnimeStage(host, ctx) {
             h(
               "button.bm7-chip.is-glass.is-atlas-link",
               {
-                attr: { type: "button", title: `点击探索「${primaryStudio}」六馆巡礼图谱` },
+                attr: { type: "button", title: `点击查看「${primaryStudio}」的关联作品` },
                 on: {
                   click: (ev) => {
                     ev.stopPropagation();
@@ -1968,7 +1968,7 @@ function renderAnimeStage(host, ctx) {
           h(
             "button.bm7-chip.is-glass.is-atlas-link",
             {
-              attr: { type: "button", title: `点击探索监督「${primaryDirector}」六馆巡礼图谱` },
+              attr: { type: "button", title: `点击查看监督「${primaryDirector}」的关联作品` },
               on: {
                 click: (ev) => {
                   ev.stopPropagation();

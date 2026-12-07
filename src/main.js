@@ -706,6 +706,27 @@ var BangumiManagerPlugin = class extends Plugin {
       savedSettings || {}
     );
 
+    // 老用户无感迁移：已有自动追更订阅或已配置有效下载根目录与非默认下载器时，不再重复弹出「首次使用 · 3 秒选定」大卡片
+    if (this.settings.downloadQuickSetupCompleted !== true) {
+      const existingSubs =
+        this.settings.pluginRssSubscriptions &&
+        typeof this.settings.pluginRssSubscriptions === "object"
+          ? Object.values(this.settings.pluginRssSubscriptions).filter(
+              (s) => s && typeof s === "object" && s.rssUrl
+            )
+          : [];
+      const hasConfiguredDownloadEnv =
+        existingSubs.length > 0 ||
+        Boolean(
+          String(this.settings.localAnimeRoot || "").trim() &&
+            this.settings.defaultDownloaderId &&
+            this.settings.defaultDownloaderId !== "auto"
+        );
+      if (hasConfiguredDownloadEnv) {
+        this.settings.downloadQuickSetupCompleted = true;
+      }
+    }
+
     const validRatingRefreshPromptModes = [
       "ask",
       "later",
@@ -1027,12 +1048,11 @@ var BangumiManagerPlugin = class extends Plugin {
     openLocalPathSafely =
       noteUtils.openLocalPathSafely;
 
-    this.addSettingTab(
-      new BangumiManagerSettingTab(
-        this.app,
-        this
-      )
+    this._settingTab = new BangumiManagerSettingTab(
+      this.app,
+      this
     );
+    this.addSettingTab(this._settingTab);
 
     this.registerView(
       BANGUMI_SCORE_DASHBOARD_VIEW_TYPE,
@@ -1061,7 +1081,7 @@ var BangumiManagerPlugin = class extends Plugin {
 
     this.addCommand({
       id: "open-curation-poster-studio",
-      name: "打开私人番剧策展海报工坊",
+      name: "打开番剧分享长图生成",
       callback: async () => {
         await this.openCurationPosterStudioModal();
       }
@@ -1069,9 +1089,17 @@ var BangumiManagerPlugin = class extends Plugin {
 
     this.addCommand({
       id: "open-cross-hall-atlas-drawer",
-      name: "打开六馆主创与人物巡礼图谱",
+      name: "打开主创与角色作品关联",
       callback: async () => {
         await this.openCrossHallAtlasDrawer();
+      }
+    });
+
+    this.addCommand({
+      id: "open-bangumi-sync-reconcile",
+      name: "打开 Bangumi 账号双向同步",
+      callback: async () => {
+        await this.openBangumiSyncReconcileModal();
       }
     });
 
@@ -1620,24 +1648,60 @@ var BangumiManagerPlugin = class extends Plugin {
         }
 
         if (!isMobile) {
-          this._startupRssTimer = window.setTimeout(async () => {
-            this._startupRssTimer = null;
+          const RSS_POLL_INTERVAL_MS = 25 * 60 * 1000;
+          const hasAnyActivePluginRssSubs = () => {
+            const subMap = this.settings?.pluginRssSubscriptions;
+            if (subMap && typeof subMap === "object" && !Array.isArray(subMap)) {
+              for (const sub of Object.values(subMap)) {
+                if (sub && typeof sub === "object" && sub.enabled !== false && sub.rssUrl) {
+                  return true;
+                }
+              }
+            }
+            return false;
+          };
+          this._rssSchedulerState = {
+            intervalMs: RSS_POLL_INTERVAL_MS,
+            startedAt: Date.now(),
+            lastRunAt: 0,
+            nextRunAt: Date.now() + 6200,
+            running: false,
+            lastSummary: null
+          };
+          const runScheduledRssPoll = async (isStartup = false) => {
             if (this.unloaded) return;
-            const subs = Array.isArray(this.settings?.rssSubscriptions) ? this.settings.rssSubscriptions : [];
-            if (subs.length === 0) return;
+            const now = Date.now();
+            if (!hasAnyActivePluginRssSubs()) {
+              this._rssSchedulerState.nextRunAt = now + RSS_POLL_INTERVAL_MS;
+              return;
+            }
+            this._rssSchedulerState.running = true;
             try {
-              await animeDownloadService.sanitizeDeadQbittorrentComicatRules(this);
-              await animeDownloadService.pollPluginRssSubscriptions(this);
+              if (isStartup) {
+                await animeDownloadService.sanitizeDeadQbittorrentComicatRules(this).catch(() => {});
+              }
+              const summary = await animeDownloadService.pollPluginRssSubscriptions(this);
+              this._rssSchedulerState.lastRunAt = Date.now();
+              this._rssSchedulerState.lastSummary = summary || null;
+              if (summary && summary.dispatched > 0 && typeof this.refreshOpenDashboardViews === "function") {
+                this.refreshOpenDashboardViews().catch(() => {});
+              }
             } catch (e) {
               console.warn("[Bangumi Manager] qBittorrent 规则清理与磁力追更轮询异常:", e);
+            } finally {
+              this._rssSchedulerState.running = false;
+              this._rssSchedulerState.nextRunAt = Date.now() + RSS_POLL_INTERVAL_MS;
             }
+          };
+
+          this._startupRssTimer = window.setTimeout(() => {
+            this._startupRssTimer = null;
+            runScheduledRssPoll(true).catch(() => {});
           }, 6200);
           this.registerInterval(
             window.setInterval(() => {
-              const subs = Array.isArray(this.settings?.rssSubscriptions) ? this.settings.rssSubscriptions : [];
-              if (subs.length === 0) return;
-              animeDownloadService.pollPluginRssSubscriptions(this).catch(() => {});
-            }, 25 * 60 * 1000)
+              runScheduledRssPoll(false).catch(() => {});
+            }, RSS_POLL_INTERVAL_MS)
           );
         }
       });
@@ -1782,6 +1846,98 @@ var BangumiManagerPlugin = class extends Plugin {
       this.dashboardRibbon = null;
     }
   }
+
+  openPluginSettingsAtTarget(anchorId = "", spotlightQuery = "") {
+    try {
+      if (isDesktopNodeAvailable()) {
+        const electron = tryRequireNode("electron");
+        const remote =
+          (electron && electron.remote) ||
+          tryRequireNode("@electron/remote");
+        const mainWin =
+          remote && typeof remote.getCurrentWindow === "function"
+            ? remote.getCurrentWindow()
+            : null;
+        if (mainWin && !mainWin.isDestroyed()) {
+          if (mainWin.isMinimized()) {
+            mainWin.restore();
+          } else if (!mainWin.isVisible()) {
+            mainWin.show();
+          }
+          if (typeof mainWin.moveTop === "function") mainWin.moveTop();
+          mainWin.focus();
+        }
+      }
+    } catch (_) {}
+
+    if (this._settingTab && spotlightQuery) {
+      this._settingTab._savedSpotlightQuery = String(spotlightQuery);
+      this._settingTab._savedFocusSectionKey = "all";
+      this._settingTab._savedFocusIntentKey = "all";
+    }
+    this._pendingSettingAnchorId = String(anchorId || "").trim();
+
+    const pluginId = this.manifest?.id || "bangumi-manager";
+    const openTabNow = () => {
+      try {
+        if (this.app && this.app.setting) {
+          if (typeof this.app.setting.open === "function") {
+            this.app.setting.open();
+          }
+          if (typeof this.app.setting.openTabById === "function") {
+            this.app.setting.openTabById(pluginId);
+          }
+          if (
+            this._settingTab &&
+            this._settingTab.containerEl &&
+            this._settingTab.containerEl.isConnected &&
+            typeof this._settingTab.display === "function"
+          ) {
+            this._settingTab.display();
+          }
+        }
+      } catch (_) {}
+    };
+    openTabNow();
+
+    if (this._pendingSettingAnchorId) {
+      const targetAnchor = this._pendingSettingAnchorId;
+      const attemptScroll = (attempt) => {
+        try {
+          const targetDoc =
+            this._settingTab?.containerEl?.ownerDocument ||
+            this.app?.setting?.modalEl?.ownerDocument ||
+            this.app?.setting?.containerEl?.ownerDocument ||
+            (typeof document !== "undefined" ? document : null);
+          let el = targetDoc
+            ? targetDoc.querySelector(`[data-bgm-setting-anchor="${targetAnchor}"]`)
+            : null;
+          if (!el && attempt < 4) {
+            if (attempt === 1) {
+              try {
+                if (typeof this.app?.setting?.openTabById === "function") {
+                  this.app.setting.openTabById(pluginId);
+                }
+              } catch (_) {}
+            }
+            window.setTimeout(() => attemptScroll(attempt + 1), attempt === 0 ? 220 : 320);
+            return;
+          }
+          if (el) {
+            if (targetDoc?.defaultView && typeof targetDoc.defaultView.focus === "function") {
+              try { targetDoc.defaultView.focus(); } catch (_) {}
+            }
+            el.scrollIntoView({ behavior: "smooth", block: "center" });
+            el.classList.remove("bgm-section-pulse-highlight");
+            void el.offsetWidth;
+            el.classList.add("bgm-section-pulse-highlight");
+          }
+        } catch (_) {}
+      };
+      window.setTimeout(() => attemptScroll(0), 160);
+    }
+  }
+
   async saveSettings() {
     if (this.unloaded) {
       return;
@@ -4360,7 +4516,7 @@ if (this.settings.seasonViewMode === "current") {
             item: firstChar
           };
         } else {
-          new Notice("请先收录至少一部番剧或角色后再打开六馆巡礼图谱。");
+          new Notice("请先收录至少一部番剧或角色后再查看作品关联。");
           return null;
         }
       }

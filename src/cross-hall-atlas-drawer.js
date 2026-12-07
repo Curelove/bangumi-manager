@@ -797,7 +797,7 @@ function openCrossHallAtlasDrawer(plugin, seed, vaultAnimeItems, callbacks) {
   const prevFocus = document.activeElement;
   const layer = el("div", "bm100-atl-layer");
   const scrim = el("div", "bm100-atl-scrim", { "aria-hidden": "true" });
-  const drawer = el("aside", "bm100-atl bm7-root", { role: "dialog", "aria-modal": "true", "aria-label": "六馆巡礼图谱" });
+  const drawer = el("aside", "bm100-atl bm7-root", { role: "dialog", "aria-modal": "true", "aria-label": "作品关联" });
   drawer.setAttribute("data-bm7-theme", appearance.theme || "follow");
   drawer.setAttribute("data-bm7-motion", appearance.motion ? "on" : "off");
   layer.appendChild(scrim);
@@ -806,7 +806,7 @@ function openCrossHallAtlasDrawer(plugin, seed, vaultAnimeItems, callbacks) {
   const top = el("header", "bm100-atl-top");
   const bar = el("div", "bm100-atl-bar");
   const backBtn = el("button", "bm100-atl-btn", { type: "button", title: "返回上一节点", "aria-label": "返回上一节点" }, [svgIcon("back"), el("span", "bm100-atl-btn-label", { text: "返回上一节点" })]);
-  const barTitle = el("div", "bm100-atl-bar-title", { text: "六馆巡礼图谱" });
+  const barTitle = el("div", "bm100-atl-bar-title", { text: "作品关联" });
   const closeBtn = el("button", "bm100-atl-btn is-icon", { type: "button", title: "关闭（Esc）", "aria-label": "关闭" }, [svgIcon("close")]);
   bar.appendChild(backBtn);
   bar.appendChild(barTitle);
@@ -1181,7 +1181,7 @@ function openCrossHallAtlasDrawer(plugin, seed, vaultAnimeItems, callbacks) {
       scroller.replaceChildren(page);
       return;
     }
-    barTitle.textContent = `六馆巡礼图谱 · ${g.focus.typeLabel}`;
+    barTitle.textContent = `作品关联 · ${g.focus.typeLabel}`;
     page.appendChild(renderPlate(g));
     if (g.portrait) page.appendChild(renderLedger(g.portrait));
     if (g.hops.length) {

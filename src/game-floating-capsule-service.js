@@ -847,6 +847,8 @@ function getRuntime(plugin) {
       completionFlashText: "",
       completionFlashTimer: null,
       pausedByPlugin: false,
+      dismissedGameIds: new Set(),
+      dismissedAnimeSession: false,
       externalSessionStartMs: 0,
       externalMatchedExe: "",
       adoptedSession: null, // { gameId, candidateExes, finalizeSession }
@@ -1201,9 +1203,11 @@ function buildCapsuleStatePayload(plugin, extra = {}) {
       },
       runtime: {
         mode,
+        source: rt.activeSource || "",
         expanded: Boolean(rt.expanded),
         pinned: Boolean(rt.pinned),
         isPreview: rt.activeSource === "preview",
+        isStudio: rt.activeSource === "studio",
         concealed: Boolean(rt.concealed),
         pausedByPlugin: Boolean(rt.pausedByPlugin)
       },
@@ -2188,6 +2192,64 @@ const CAPSULE_WINDOW_HTML = String.raw`<!DOCTYPE html>
   }
   body.is-preview .preview-banner { display: flex; }
 
+  .session-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 7px 12px;
+    background: var(--cap-bg-2);
+    border-top: 1px solid var(--cap-line);
+    font-size: 12px;
+    color: var(--cap-ink-2);
+    flex-shrink: 0;
+  }
+  body.is-preview .session-footer { display: none; }
+  .session-footer-note {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: wrap;
+    min-width: 0;
+    flex: 1 1 auto;
+    line-height: 1.4;
+    color: var(--cap-ink-2);
+  }
+  .session-link-btn {
+    padding: 0 2px;
+    border-radius: 4px;
+    color: var(--cap-accent);
+    font-size: 12px;
+    font-weight: 600;
+    background: transparent;
+    border: none;
+    line-height: 1.4;
+    white-space: nowrap;
+  }
+  .session-link-btn:hover {
+    text-decoration: underline;
+    background: var(--cap-accent-soft);
+  }
+  .session-close-btn {
+    height: 26px;
+    padding: 0 10px;
+    border-radius: 7px;
+    border: 1px solid var(--cap-line);
+    background: var(--cap-bg);
+    color: var(--cap-ink-2);
+    font-size: 12px;
+    font-weight: 600;
+    gap: 4px;
+    white-space: nowrap;
+    flex-shrink: 0;
+    transition: border-color .14s ease, color .14s ease, background .14s ease;
+  }
+  .session-close-btn:hover {
+    border-color: color-mix(in srgb, var(--cap-accent) 48%, var(--cap-line));
+    color: var(--cap-ink);
+    background: var(--cap-accent-soft);
+  }
+
   body.is-concealed .stage {
     opacity: 0 !important;
     pointer-events: none !important;
@@ -2609,6 +2671,17 @@ const CAPSULE_WINDOW_HTML = String.raw`<!DOCTYPE html>
         </div>
       </div>
 
+      <footer class="session-footer" id="sessionFooter">
+        <div class="session-footer-note">
+          <span id="sessionFooterHint">下次看番或游玩时自动恢复 ·</span>
+          <button type="button" class="session-link-btn" id="btnOpenCapsuleSettings" title="打开插件设置定位到永久关闭开关">可在设置中永久关闭 ↗</button>
+        </div>
+        <button type="button" class="session-close-btn" id="btnDismissSession" title="立即关闭本次侧边手札（不影响游玩时长与进度记录）">
+          <svg class="ico" style="width:13px;height:13px" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          <span id="lblDismissSession">本次关闭</span>
+        </button>
+      </footer>
+
       <footer class="preview-banner" id="previewBanner">
         <span>当前处于侧边胶囊预览模式（可跨屏拖拽测试吸附）</span>
         <button type="button" class="quiet-btn" id="btnExitPreview">结束预览</button>
@@ -2862,6 +2935,14 @@ const CAPSULE_WINDOW_HTML = String.raw`<!DOCTYPE html>
   };
   document.getElementById("btnExitPreview").onclick = () => {
     send("close-preview");
+  };
+  document.getElementById("btnDismissSession").onclick = () => {
+    requestKeyboardFocus(false);
+    send("dismiss-session");
+  };
+  document.getElementById("btnOpenCapsuleSettings").onclick = () => {
+    requestKeyboardFocus(false);
+    send("open-capsule-settings");
   };
 
   /* ── 顶栏元数据与微调滑块同步 ── */
@@ -3515,6 +3596,25 @@ const CAPSULE_WINDOW_HTML = String.raw`<!DOCTYPE html>
     document.body.classList.toggle("is-expanded", Boolean(rt.expanded));
     document.body.classList.toggle("is-preview", Boolean(rt.isPreview));
     document.body.classList.toggle("is-concealed", Boolean(next.concealed ?? rt.concealed));
+
+    const footerHintEl = document.getElementById("sessionFooterHint");
+    const footerSettingsBtn = document.getElementById("btnOpenCapsuleSettings");
+    const dismissLblEl = document.getElementById("lblDismissSession");
+    if (footerHintEl && footerSettingsBtn && dismissLblEl) {
+      if (rt.isStudio) {
+        footerHintEl.textContent = "手动伴看窗口 ·";
+        footerSettingsBtn.textContent = "前往设置 ↗";
+        dismissLblEl.textContent = "关闭手札";
+      } else if (mode === "anime") {
+        footerHintEl.textContent = "关闭后本次看番不再弹出 ·";
+        footerSettingsBtn.textContent = "可在设置中永久关闭 ↗";
+        dismissLblEl.textContent = "本次关闭";
+      } else {
+        footerHintEl.textContent = "关闭后本次游玩不再弹出 ·";
+        footerSettingsBtn.textContent = "可在设置中永久关闭 ↗";
+        dismissLblEl.textContent = "本次关闭";
+      }
+    }
 
     if (cap.taskbarPolicy && cap.taskbarPolicy !== "ask") {
       taskbarAskBanner.classList.remove("is-open");
@@ -4354,6 +4454,74 @@ function handleCapsuleIpcMessage(plugin, msg) {
     return;
   }
 
+  if (msg.type === "dismiss-session") {
+    const src = String(rt.activeSource || "");
+    const curMode = rt.mode === "anime" ? "anime" : "game";
+    if (curMode === "anime") {
+      clearCompletionPromptState(plugin, rt, false);
+      if (rt.pausedByPlugin) {
+        rt.pausedByPlugin = false;
+        try {
+          const companion = require("./media-companion-core.js");
+          companion.resumeActiveCompanionPlayerIfPausedByPlugin(plugin).catch(() => {});
+        } catch (_) {}
+      }
+      if (src !== "preview" && src !== "studio") {
+        rt.dismissedAnimeSession = true;
+        if (Notice) {
+          new Notice("已关闭本次看番侧边手札，下次播放动画时会自动恢复（可在插件设置中永久关闭）", 3800);
+        }
+      }
+    } else if (src !== "preview") {
+      if (rt.activeGameId) {
+        if (!(rt.dismissedGameIds instanceof Set)) rt.dismissedGameIds = new Set();
+        rt.dismissedGameIds.add(rt.activeGameId);
+      }
+      if (Notice) {
+        new Notice("已关闭本次游戏侧边手札，不影响时长记录；下次启动游戏时会自动恢复（可在插件设置中永久关闭）", 4000);
+      }
+    }
+    retireCapsuleWindowSmoothly(plugin);
+    return;
+  }
+
+  if (msg.type === "open-capsule-settings") {
+    const isAnimeMode = rt.mode === "anime";
+    const src = String(rt.activeSource || "");
+    if (rt.pausedByPlugin && isAnimeMode) {
+      rt.pausedByPlugin = false;
+      try {
+        const companion = require("./media-companion-core.js");
+        companion.resumeActiveCompanionPlayerIfPausedByPlugin(plugin).catch(() => {});
+      } catch (_) {}
+    }
+    if (src === "preview" || src === "studio") {
+      retireCapsuleWindowSmoothly(plugin);
+    } else if (rt.win && !rt.win.isDestroyed()) {
+      rt.expanded = false;
+      rt.focusOwnedNow = false;
+      try {
+        rt.win.blur();
+        rt.win.setFocusable(false);
+        setHostMousePassThrough(rt, true);
+      } catch (_) {}
+      restoreTempTaskbarAutoHide(plugin);
+      broadcastToCapsuleWindow(plugin);
+    }
+    if (typeof plugin.openPluginSettingsAtTarget === "function") {
+      plugin.openPluginSettingsAtTarget(
+        isAnimeMode ? "anime-companion" : "game-capsule",
+        isAnimeMode ? "看番侧边胶囊" : "桌面侧边手札胶囊"
+      );
+    } else if (plugin?.app?.setting) {
+      try {
+        plugin.app.setting.open?.();
+        plugin.app.setting.openTabById?.(plugin.manifest?.id || "bangumi-manager");
+      } catch (_) {}
+    }
+    return;
+  }
+
   if (msg.type === "drag-start") {
     if (!rt.win || rt.win.isDestroyed()) return;
     if (rt.snapAnimTimer) {
@@ -4773,6 +4941,19 @@ function closeAnyOpenGameStatsDrawers() {
   } catch (_) {}
 }
 
+function clearGameCapsuleDismissal(plugin, gameId = null) {
+  const rt = plugin ? plugin._bmGameCapsuleRuntime : null;
+  if (!rt || !(rt.dismissedGameIds instanceof Set)) return;
+  if (gameId) rt.dismissedGameIds.delete(gameId);
+  else rt.dismissedGameIds.clear();
+}
+
+function clearAnimeCapsuleDismissal(plugin) {
+  const rt = plugin ? plugin._bmGameCapsuleRuntime : null;
+  if (!rt) return;
+  rt.dismissedAnimeSession = false;
+}
+
 function activateGameSideCapsule(plugin, game, opts = {}) {
   if (!plugin || !isDesktopCapsuleSupported()) return false;
   const cfg = ensureGameCapsuleSettings(plugin);
@@ -4781,6 +4962,12 @@ function activateGameSideCapsule(plugin, game, opts = {}) {
 
   const rt = getRuntime(plugin);
   const gameId = game && game.id ? game.id : null;
+  if (!(rt.dismissedGameIds instanceof Set)) rt.dismissedGameIds = new Set();
+  if (isPreview || opts.source === "internal" || opts.force === true) {
+    if (gameId) rt.dismissedGameIds.delete(gameId);
+  } else if (gameId && rt.dismissedGameIds.has(gameId)) {
+    return false;
+  }
   if (!isPreview) {
     rt.userDraggedThisSession = false;
     closeAnyOpenGameStatsDrawers();
@@ -4836,6 +5023,11 @@ function activateAnimeSideCapsule(plugin, animeCtx = {}, opts = {}) {
     companionEnabled = companion.ensureAnimeCompanionSettings(plugin).enabled !== false;
   } catch (_) {}
   if (!companionEnabled && !isPreview && !isStudio) return false;
+  if (isPreview || isStudio || optObj.force === true) {
+    rt.dismissedAnimeSession = false;
+  } else if (rt.dismissedAnimeSession) {
+    return false;
+  }
 
   // 防御性兼容：允许第二个参数直接传入番剧条目对象（自动包装），并同时兼容 opts.expanded / opts.expand
   const rawCtx =
@@ -4940,6 +5132,7 @@ function updateAnimeCapsuleLiveState(plugin, patch = {}) {
 function triggerAnimeCompletionGlowPrompt(plugin, promptInfo = {}) {
   if (!plugin || !isDesktopCapsuleSupported()) return false;
   const rt = getRuntime(plugin);
+  if (rt.dismissedAnimeSession && !promptInfo.force) return false;
   if (rt.mode !== "anime" || !rt.win || rt.win.isDestroyed()) {
     activateAnimeSideCapsule(
       plugin,
@@ -4974,7 +5167,9 @@ function triggerAnimeCompletionGlowPrompt(plugin, promptInfo = {}) {
 
 function deactivateAnimeSideCapsule(plugin, animeKey = null) {
   const rt = plugin ? plugin._bmGameCapsuleRuntime : null;
-  if (!rt || rt.mode !== "anime") return;
+  if (!rt) return;
+  rt.dismissedAnimeSession = false;
+  if (rt.mode !== "anime") return;
   if (rt.activeSource === "preview" || rt.activeSource === "studio") return;
   if (animeKey && rt.activeAnime && rt.activeAnime.animeKey !== animeKey) return;
   clearCompletionPromptState(plugin, rt, false);
@@ -5042,7 +5237,12 @@ function getCapsuleHostHtmlPath(plugin) {
 
 function deactivateGameSideCapsule(plugin, gameId = null) {
   const rt = plugin ? plugin._bmGameCapsuleRuntime : null;
-  if (!rt || rt.mode !== "game") return;
+  if (!rt) return;
+  if (rt.dismissedGameIds instanceof Set) {
+    if (gameId) rt.dismissedGameIds.delete(gameId);
+    else rt.dismissedGameIds.clear();
+  }
+  if (rt.mode !== "game") return;
   if (gameId && rt.activeGameId && rt.activeGameId !== gameId && rt.activeSource !== "preview") {
     return;
   }
@@ -5360,10 +5560,12 @@ module.exports = {
   broadcastToCapsuleWindow,
   activateGameSideCapsule,
   deactivateGameSideCapsule,
+  clearGameCapsuleDismissal,
   activateAnimeSideCapsule,
   updateAnimeCapsuleLiveState,
   triggerAnimeCompletionGlowPrompt,
   deactivateAnimeSideCapsule,
+  clearAnimeCapsuleDismissal,
   openAnimeCapsulePreview,
   resolveCapsuleCoverFileUrl,
   getCapsuleHostHtmlPath,

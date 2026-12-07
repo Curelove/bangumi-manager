@@ -1173,6 +1173,14 @@ function registerRecentPlayerLaunch(plugin, launchCtx = {}) {
     if (rt.activeMpvIpcs.length > 4) rt.activeMpvIpcs.length = 4;
   }
 
+  // 新发起一次显式播放时清除上次手札“本次关闭”状态，使本次看番正常伴随
+  try {
+    const capSvc = require("./game-floating-capsule-service.js");
+    if (capSvc && typeof capSvc.clearAnimeCapsuleDismissal === "function") {
+      capSvc.clearAnimeCapsuleDismissal(plugin);
+    }
+  } catch (_) {}
+
   // 若开启伴随服务，短延迟后立即探查一次，快速唤醒侧边胶囊
   const cfg = ensureAnimeCompanionSettings(plugin);
   if (cfg.enabled && isDesktopNodeAvailable() && !isMobileEnv() && !launchCtx.skipAutoPoll) {
@@ -1399,6 +1407,9 @@ function handleNoPlayerDetected(plugin, rt) {
 
   try {
     const capSvc = require("./game-floating-capsule-service.js");
+    if (capSvc && typeof capSvc.clearAnimeCapsuleDismissal === "function") {
+      capSvc.clearAnimeCapsuleDismissal(plugin);
+    }
     if (capSvc && typeof capSvc.deactivateAnimeSideCapsule === "function") {
       capSvc.deactivateAnimeSideCapsule(plugin, prev.animeKey);
     }

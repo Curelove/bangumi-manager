@@ -1386,6 +1386,72 @@ const SYNC_MODAL_CSS = String.raw`
   gap: 7px;
   min-width: 0;
 }
+.bm11-sync-guide-card{
+  margin: 10px 22px 0;
+  padding: 13px 15px;
+  border-radius: 12px;
+  border: 1px dashed color-mix(in srgb, var(--bm7-accent) 42%, var(--bm7-line));
+  background: color-mix(in srgb, var(--bm7-accent) 4%, var(--bm7-surface-2));
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 0 0 auto;
+}
+.bm11-sync-guide-head{
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.bm11-sync-guide-title{
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--bm7-ink);
+}
+.bm11-sync-guide-steps{
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12.2px;
+  line-height: 1.55;
+  color: var(--bm7-ink-2);
+}
+.bm11-sync-guide-form{
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.bm11-sync-token-inp{
+  flex: 1 1 240px;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--bm7-line);
+  background: var(--bm7-surface);
+  color: var(--bm7-ink);
+  font-size: 12.5px;
+}
+.bm11-sync-guide-opt{
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--bm7-ink-2);
+  cursor: pointer;
+}
+.bm11-sync-pill.is-toggle{
+  cursor: pointer;
+  user-select: none;
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+.bm11-sync-pill.is-toggle:hover{
+  border-color: var(--bm7-accent);
+}
 .bm11-sync-body{
   flex: 1 1 auto;
   min-height: 0;
@@ -1692,6 +1758,9 @@ function openBangumiSyncReconcileModal(plugin, opts = {}) {
       };
       this.decisions = new Map(); // subjectId -> "keep" | "push" | "pull"
       this.commentOptIn = new Map(); // subjectId -> boolean
+      this.guideExpanded = Boolean(opts.openGuide);
+      this.tokenDraft = "";
+      this.verifyingToken = false;
     }
 
     async onOpen() {
@@ -1847,7 +1916,7 @@ function openBangumiSyncReconcileModal(plugin, opts = {}) {
         }
         if (NoticeClass) {
           new NoticeClass(
-            `校书同步完成：推向云端 ${pushedOk} 部，拉回本地 ${pulledOk} 部${failed > 0 ? `，失败 ${failed} 部` : ""}`,
+            `Bangumi 同步完成：写回云端 ${pushedOk} 部，拉回本地 ${pulledOk} 部${failed > 0 ? `，失败 ${failed} 部` : ""}`,
             4200
           );
         }
@@ -1895,16 +1964,42 @@ function openBangumiSyncReconcileModal(plugin, opts = {}) {
 
       const h2 = titleWrap.createEl("h2", { cls: "bm11-sync-title" });
       h2.appendChild(syncIcon("bookOpen", 18));
-      h2.createSpan({ text: "双栏校书对账台" });
+      h2.createSpan({ text: "Bangumi 账号双向同步" });
 
       if (cfg.verifiedUser && cfg.accessToken) {
         const uPill = titleWrap.createSpan({ cls: "bm11-sync-pill is-ok" });
         uPill.appendChild(syncIcon("check", 12));
         uPill.createSpan({ text: `已连接 ${cfg.verifiedUser.nickname || cfg.verifiedUser.username} (@${cfg.verifiedUser.username})` });
+
+        const autoPill = titleWrap.createSpan({
+          cls: `bm11-sync-pill is-toggle ${cfg.autoPushOnEdit ? "is-ok" : ""}`.trim(),
+          attr: {
+            title: cfg.autoPushOnEdit
+              ? "已开启：在馆内修改进度、状态或评分后自动写回 Bangumi（点击可切回仅手动推送）"
+              : "当前仅手动推送：在馆内修改不会自动改云端（点击可开启自动写回）"
+          }
+        });
+        autoPill.appendChild(syncIcon("upload", 12));
+        autoPill.createSpan({ text: cfg.autoPushOnEdit ? "自动写回：已开启" : "自动写回：仅手动推送" });
+        autoPill.onclick = async () => {
+          cfg.autoPushOnEdit = !cfg.autoPushOnEdit;
+          if (typeof this.plugin.saveSettings === "function") {
+            await this.plugin.saveSettings().catch(() => {});
+          }
+          if (NoticeClass) {
+            new NoticeClass(
+              cfg.autoPushOnEdit
+                ? "已开启自动写回：在馆内修改集数、状态或评分后将自动同步到 Bangumi"
+                : "已切回仅手动推送：不会自动改动 Bangumi 云端记录",
+              3600
+            );
+          }
+          this.render();
+        };
       } else if (this.plugin?.settings?.bangumiUserId) {
         const roPill = titleWrap.createSpan({ cls: "bm11-sync-pill" });
         roPill.appendChild(syncIcon("user", 12));
-        roPill.createSpan({ text: `只读对账 · UID ${this.plugin.settings.bangumiUserId}` });
+        roPill.createSpan({ text: `只读核对 · UID ${this.plugin.settings.bangumiUserId}` });
       } else {
         const noPill = titleWrap.createSpan({ cls: "bm11-sync-pill" });
         noPill.appendChild(syncIcon("info", 12));
@@ -1988,6 +2083,28 @@ function openBangumiSyncReconcileModal(plugin, opts = {}) {
       refreshBtn.disabled = this.loading || this.executing;
       refreshBtn.onclick = () => this.loadData();
 
+      // 未配置个人令牌时提供可选的 3 步开启写回引导条（允许保持关闭、仅做只读对比）
+      if (!hasToken && this.errorText !== "NO_ACCOUNT") {
+        const gBanner = this.shell.createDiv("bm11-sync-banner");
+        const gMsg = gBanner.createDiv("bm11-sync-banner-msg");
+        gMsg.appendChild(syncIcon("key", 14));
+        gMsg.createSpan({
+          text: "当前仅拉取比对，不会修改你的 Bangumi 账号。如需把 Obsidian 里的进度、状态和评分写回 Bangumi，可按 3 步开启（默认关闭）。"
+        });
+        const toggleGuideBtn = gBanner.createEl("button", {
+          cls: "bm11-btn",
+          attr: { type: "button" },
+          text: this.guideExpanded ? "收起开启步骤 ▴" : "开启写回 Bangumi（3 步）▾"
+        });
+        toggleGuideBtn.onclick = () => {
+          this.guideExpanded = !this.guideExpanded;
+          this.render();
+        };
+        if (this.guideExpanded) {
+          this.renderWritebackGuideCard(this.shell);
+        }
+      }
+
       // 待重试队列提示条（如有）
       if (cfg.pendingQueue.length > 0 && hasToken) {
         const qBanner = this.shell.createDiv("bm11-sync-banner");
@@ -2041,13 +2158,111 @@ function openBangumiSyncReconcileModal(plugin, opts = {}) {
       execBtn.appendChild(syncIcon("swap", 14));
       execBtn.createSpan({
         text: this.executing
-          ? "正在执行校书同步…"
+          ? "正在执行双向同步…"
           : sel.total > 0
           ? `执行已选同步（↑${sel.pushCount} / ↓${sel.pullCount}）`
           : "执行已选同步"
       });
       execBtn.disabled = this.loading || this.executing || sel.total === 0;
       execBtn.onclick = () => this.executeSelectedSync();
+    }
+
+    renderWritebackGuideCard(parentEl) {
+      const cfg = ensureBangumiSyncSettings(this.plugin);
+      const card = parentEl.createDiv("bm11-sync-guide-card");
+      card.dataset.syncUi = "writeback-guide";
+      const head = card.createDiv("bm11-sync-guide-head");
+      head.createSpan({
+        cls: "bm11-sync-guide-title",
+        text: "3 步开启「Obsidian 写回 Bangumi 账号」（完全可选，不开启则保持纯本地）"
+      });
+      const openTokenBtn = head.createEl("button", {
+        cls: "bm11-btn",
+        attr: { type: "button" },
+        text: "第 1 步：前往 Bangumi 生成个人令牌 ↗"
+      });
+      openTokenBtn.onclick = () => {
+        try {
+          window.open(BGM_TOKEN_GENERATE_URL, "_blank", "noopener,noreferrer");
+        } catch (_) {}
+      };
+
+      const ol = card.createEl("ol", { cls: "bm11-sync-guide-steps" });
+      ol.createEl("li", {
+        text: "点击右上角按钮登录你的 Bangumi 账号，随意填写令牌名称（如 Obsidian）并选择有效期，点生成后复制令牌字符串。"
+      });
+      ol.createEl("li", {
+        text: "把令牌粘贴到下方输入框，点击「验证并连接」。连接后可逐条核对并推送观看状态、看到第几话与评分（本地小数评分受保护不被抹平，笔记正文和长篇手札不会外传）。"
+      });
+      ol.createEl("li", {
+        text: "默认采用「仅手动推送」防误改；如希望在馆内改完进度或评分自动写回 Bangumi，可再勾选下方的自动写回开关。"
+      });
+
+      const form = card.createDiv("bm11-sync-guide-form");
+      const inp = form.createEl("input", {
+        type: "password",
+        cls: "bm11-sync-token-inp",
+        attr: {
+          autocomplete: "off",
+          placeholder: "在此粘贴 Bangumi 个人令牌（Access Token）…"
+        },
+        value: this.tokenDraft || cfg.accessToken || ""
+      });
+      inp.oninput = () => {
+        this.tokenDraft = inp.value;
+      };
+
+      const verifyBtn = form.createEl("button", {
+        cls: "bm11-btn is-primary",
+        attr: { type: "button" },
+        text: this.verifyingToken ? "验证中…" : "验证并连接"
+      });
+      verifyBtn.disabled = this.verifyingToken;
+      verifyBtn.onclick = async () => {
+        const rawVal = String(inp.value || "").trim();
+        if (!rawVal) {
+          if (NoticeClass) new NoticeClass("请先粘贴从 Bangumi 生成的个人令牌");
+          return;
+        }
+        this.verifyingToken = true;
+        verifyBtn.disabled = true;
+        verifyBtn.textContent = "验证中…";
+        try {
+          const res = await verifyBangumiAccessToken(this.plugin, rawVal);
+          if (res.ok && res.user) {
+            this.tokenDraft = "";
+            this.guideExpanded = false;
+            if (NoticeClass) {
+              new NoticeClass(
+                `已连接 Bangumi 账号：${res.user.nickname || res.user.username}（现在可将本地进度与评分写回云端）`,
+                4200
+              );
+            }
+            if (typeof this.plugin.refreshOpenDashboardViews === "function") {
+              this.plugin.refreshOpenDashboardViews().catch(() => {});
+            }
+            await this.loadData();
+          } else if (NoticeClass) {
+            new NoticeClass(res.error || "个人令牌验证失败，请核对是否复制完整", 4500);
+          }
+        } finally {
+          this.verifyingToken = false;
+          if (this.modalEl && this.modalEl.isConnected) this.render();
+        }
+      };
+
+      const autoLabel = card.createEl("label", { cls: "bm11-sync-guide-opt" });
+      const autoChk = autoLabel.createEl("input", { type: "checkbox" });
+      autoChk.checked = cfg.autoPushOnEdit === true;
+      autoChk.onchange = async () => {
+        cfg.autoPushOnEdit = Boolean(autoChk.checked);
+        if (typeof this.plugin.saveSettings === "function") {
+          await this.plugin.saveSettings().catch(() => {});
+        }
+      };
+      autoLabel.createSpan({
+        text: "连接后，在馆内修改进度、状态或评分时自动写回 Bangumi（不勾选则仅在你点击「执行已选同步」或「推至 Bangumi」时写入）"
+      });
     }
 
     renderListBodyOnly() {
@@ -2059,8 +2274,8 @@ function openBangumiSyncReconcileModal(plugin, opts = {}) {
       if (this.loading) {
         const box = this.bodyHost.createDiv("bm11-sync-state-box");
         box.appendChild(syncIcon("refresh", 26));
-        box.createDiv({ cls: "bm11-sync-state-title", text: "正在从 Bangumi 拉取云端书目并逐条比对…" });
-        box.createDiv({ text: "将会核对观看状态、章节进度、个人评分与小数分护锁状态。" });
+        box.createDiv({ cls: "bm11-sync-state-title", text: "正在从 Bangumi 拉取云端记录并逐条核对…" });
+        box.createDiv({ text: "将会核对观看状态、已看集数、个人评分与小数分保护状态。" });
         return;
       }
 
@@ -2069,20 +2284,9 @@ function openBangumiSyncReconcileModal(plugin, opts = {}) {
         box.appendChild(syncIcon("key", 26));
         box.createDiv({ cls: "bm11-sync-state-title", text: "尚未绑定 Bangumi 账号或个人令牌" });
         box.createDiv({
-          text: "填写 Bangumi 用户 ID 即可进行只读对账与拉回；如需把馆内进度双向推回 Bangumi，可在插件设置中填入可选的个人令牌（PAT）。"
+          text: "只填用户 ID 可做只读拉取；若希望把 Obsidian 中记录的状态、集数和评分写回 Bangumi 账号，直接按下方 3 步绑定个人令牌即可（完全可选）。"
         });
-        const goSetBtn = box.createEl("button", {
-          cls: "bm11-btn is-primary",
-          attr: { type: "button" },
-          text: "打开插件设置配置账号"
-        });
-        goSetBtn.onclick = () => {
-          this.close();
-          try {
-            this.plugin.app?.setting?.open?.();
-            this.plugin.app?.setting?.openTabById?.("bangumi-manager");
-          } catch (_) {}
-        };
+        this.renderWritebackGuideCard(this.bodyHost);
         return;
       }
 
