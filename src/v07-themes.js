@@ -593,6 +593,32 @@ function renderAppearancePicker(host, opts = {}) {
   return wrap;
 }
 
+/**
+ * 统一将主题、动效开关、动效强度与晴空光学变体同步写入挂载在 body 或独立弹窗上的容器，
+ * 避免仅写 data-bm7-motion 而漏写 data-bm7-motion-tier 导致轻巧档退化成丰富档。
+ */
+function stampMotionAttrs(el, appearance, sourceRoot = null) {
+  if (!el) return;
+  const a = normalizeAppearance(appearance);
+  const theme =
+    (sourceRoot && sourceRoot.getAttribute && sourceRoot.getAttribute("data-bm7-theme")) || a.theme || "follow";
+  const motion =
+    (sourceRoot && sourceRoot.getAttribute && sourceRoot.getAttribute("data-bm7-motion")) ||
+    (a.motion ? "on" : "off");
+  const tier =
+    (sourceRoot && sourceRoot.getAttribute && sourceRoot.getAttribute("data-bm7-motion-tier")) ||
+    a.motionLevel ||
+    (motion === "off" ? "off" : "full");
+  const celFx =
+    (sourceRoot && sourceRoot.getAttribute && sourceRoot.getAttribute("data-bm8-cel-fx")) ||
+    a.celFx ||
+    "prism";
+  el.setAttribute("data-bm7-theme", theme);
+  el.setAttribute("data-bm7-motion", motion);
+  el.setAttribute("data-bm7-motion-tier", tier);
+  el.setAttribute("data-bm8-cel-fx", celFx);
+}
+
 module.exports = {
   THEMES,
   DEFAULT_THEME_MOTION,
@@ -602,6 +628,7 @@ module.exports = {
   isThemeMotionOn,
   formatAppearanceButtonLabel,
   applyTheme,
+  stampMotionAttrs,
   setGlowBackdrop,
   roxyLineArtMarkup,
   roxyLineArtEl,

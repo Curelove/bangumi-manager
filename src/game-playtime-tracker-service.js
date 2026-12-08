@@ -23,7 +23,7 @@ const {
   isMobileEnv
 } = require("./platform-env.js");
 
-const WATCHER_VERSION = "2.1.0";
+const WATCHER_VERSION = "2.2.0";
 const WATCHER_EXE_NAME = "bm-game-watcher.exe";
 const WATCHER_REG_KEY = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const WATCHER_REG_VALUE = "BangumiManagerGameWatcher";
@@ -208,7 +208,11 @@ function ensurePlaytimeTrackerSettings(plugin) {
       : true;
 
   const raw = existing || { autoTrackExternalGames: legacyAuto };
-  const norm = {
+  const target =
+    existing && !Array.isArray(existing)
+      ? existing
+      : (plugin.settings.gamePlaytimeTracker = {});
+  Object.assign(target, {
     autoTrackExternalGames: raw.autoTrackExternalGames !== false,
     backgroundWatcherEnabled: Boolean(raw.backgroundWatcherEnabled),
     autoStartWithWindows: Boolean(raw.autoStartWithWindows),
@@ -216,12 +220,11 @@ function ensurePlaytimeTrackerSettings(plugin) {
     exitGraceSeconds: clampInt(raw.exitGraceSeconds, 5, 60, DEFAULT_PLAYTIME_TRACKER_SETTINGS.exitGraceSeconds),
     pollIntervalMs: clampInt(raw.pollIntervalMs, 2000, 10000, DEFAULT_PLAYTIME_TRACKER_SETTINGS.pollIntervalMs),
     syncOnWindowFocus: raw.syncOnWindowFocus !== false
-  };
-  plugin.settings.gamePlaytimeTracker = norm;
+  });
   if (!plugin.settings.activeGameTimers || typeof plugin.settings.activeGameTimers !== "object") {
     plugin.settings.activeGameTimers = {};
   }
-  return norm;
+  return target;
 }
 
 function parseExtraProcessNames(raw) {
@@ -1417,7 +1420,7 @@ namespace BangumiManagerWatcher {
                 "mpv.exe",
                 "mpc-hc64.exe", "mpc-hc.exe", "mpc-be64.exe", "mpc-be.exe",
                 "vlc.exe",
-                "dandanplay.exe"
+                "dandanplay.exe", "dandanplay_x64.exe", "dandanplay.player.exe"
             };
             if (args != null) {
                 for (int i = 1; i < args.Length; i++) {
@@ -1472,7 +1475,8 @@ namespace BangumiManagerWatcher {
                 }
 
                 bool isPot = isPotClass || proc.NameLower.IndexOf("potplayer", StringComparison.OrdinalIgnoreCase) >= 0;
-                if (!isPot && string.IsNullOrEmpty(title)) return true;
+                bool isDandan = proc.NameLower.IndexOf("dandanplay", StringComparison.OrdinalIgnoreCase) >= 0;
+                if (!isPot && !isDandan && string.IsNullOrEmpty(title)) return true;
 
                 string kind = InferPlayerKind(proc.NameLower, className);
                 string precision = "window_title";
@@ -3268,8 +3272,10 @@ function fallbackQueryVideoPlayersLight(extraExes = []) {
             const exe = String(cols[0] || "").trim().toLowerCase();
             if (!targetSet.has(exe)) continue;
             const pid = parseInt(cols[1], 10) || 0;
-            const title = String(cols[cols.length - 1] || "").trim();
-            if (!title || /^(?:N\/A|暂缺)$/i.test(title)) continue;
+            const rawTitle = String(cols[cols.length - 1] || "").trim();
+            const isMissingTitle = !rawTitle || /^(?:N\/A|暂缺)$/i.test(rawTitle);
+            if (isMissingTitle && !exe.includes("dandanplay")) continue;
+            const title = isMissingTitle ? "" : rawTitle;
             const kind = exe.includes("potplayer")
               ? "potplayer"
               : exe.includes("mpv")

@@ -36,6 +36,21 @@ const DEFAULT_ANIME_COMPANION_SETTINGS = {
   pauseOnCapsuleExpand: true,
   completionPolicy: "glow_confirm", // "glow_confirm" | "silent_auto" | "off"
   completionThresholdPct: 85, // 75..95
+  // 弹弹play PC 版官方本地远程访问 HTTP API（可选，开启后升级为秒级进度、自动暂停续播与回溯切片）
+  dandanplayApiEnabled: false,
+  dandanplayApiUrl: "http://127.0.0.1:80",
+  dandanplayApiToken: "",
+  // 观片手札 FFmpeg 时光倒流回溯动图/短视频切片
+  clipFormat: "webp", // "webp" | "gif" | "mp4"
+  clipDurationSec: 3.5, // 1.5 .. 8.0
+  clipWidth: 640, // 360 .. 1280
+  clipFps: 15, // 8 .. 24
+  clipIncludeAudio: false,
+  // 观片手札展开态纯键盘快捷键
+  shortcutCaptureFrame: "Alt+S",
+  shortcutCaptureClip: "Alt+G",
+  shortcutSubmitNote: "Enter", // "Enter" | "Ctrl+Enter"
+  autoBlurAfterSubmit: true,
   resumePositions: {}
 };
 
@@ -43,6 +58,42 @@ function clampNumber(val, lo, hi, fallback) {
   const n = Number(val);
   if (!Number.isFinite(n)) return fallback;
   return Math.max(lo, Math.min(hi, n));
+}
+
+function normalizeShortcutSpec(raw, fallback = "Alt+S") {
+  const clean = String(raw || "").trim().replace(/\s+/g, "");
+  if (!clean) return fallback;
+  const parts = clean.split("+").filter(Boolean);
+  if (parts.length === 0) return fallback;
+  const mods = [];
+  let mainKey = "";
+  for (const p of parts) {
+    const lo = p.toLowerCase();
+    if (lo === "ctrl" || lo === "control") {
+      if (!mods.includes("Ctrl")) mods.push("Ctrl");
+    } else if (lo === "alt" || lo === "option") {
+      if (!mods.includes("Alt")) mods.push("Alt");
+    } else if (lo === "shift") {
+      if (!mods.includes("Shift")) mods.push("Shift");
+    } else if (lo === "meta" || lo === "cmd" || lo === "win") {
+      if (!mods.includes("Meta")) mods.push("Meta");
+    } else {
+      if (/^f\d{1,2}$/i.test(p)) mainKey = p.toUpperCase();
+      else if (p.length === 1) mainKey = p.toUpperCase();
+      else if (lo === "enter" || lo === "return") mainKey = "Enter";
+      else if (lo === "space") mainKey = "Space";
+      else mainKey = p[0].toUpperCase() + p.slice(1);
+    }
+  }
+  if (!mainKey) return fallback;
+  return mods.length ? `${mods.join("+")}+${mainKey}` : mainKey;
+}
+
+function normalizeDandanplayApiUrl(rawUrl) {
+  let s = String(rawUrl || "").trim();
+  if (!s) return "";
+  if (!/^https?:\/\//i.test(s)) s = `http://${s}`;
+  return s.replace(/\/+$/, "");
 }
 
 function pruneResumePositions(mapObj) {
@@ -65,15 +116,22 @@ function ensureAnimeCompanionSettings(plugin) {
   if (!plugin || !plugin.settings) {
     return Object.assign({}, DEFAULT_ANIME_COMPANION_SETTINGS, { resumePositions: {} });
   }
-  const raw =
-    plugin.settings.animeCompanion && typeof plugin.settings.animeCompanion === "object"
+  const target =
+    plugin.settings.animeCompanion &&
+    typeof plugin.settings.animeCompanion === "object" &&
+    !Array.isArray(plugin.settings.animeCompanion)
       ? plugin.settings.animeCompanion
-      : {};
+      : (plugin.settings.animeCompanion = {});
+  const raw = target;
   const policy =
     raw.completionPolicy === "silent_auto" || raw.completionPolicy === "off"
       ? raw.completionPolicy
       : "glow_confirm";
-  const norm = {
+  const clipFormat =
+    raw.clipFormat === "gif" || raw.clipFormat === "mp4" ? raw.clipFormat : "webp";
+  const submitShortcut =
+    String(raw.shortcutSubmitNote || "").trim().toLowerCase() === "ctrl+enter" ? "Ctrl+Enter" : "Enter";
+  Object.assign(target, {
     enabled: raw.enabled !== false,
     autoDetectExternalPlayer: raw.autoDetectExternalPlayer !== false,
     pauseOnCapsuleExpand: raw.pauseOnCapsuleExpand !== false,
@@ -81,10 +139,22 @@ function ensureAnimeCompanionSettings(plugin) {
     completionThresholdPct: Math.round(
       clampNumber(raw.completionThresholdPct, 75, 95, DEFAULT_ANIME_COMPANION_SETTINGS.completionThresholdPct)
     ),
+    dandanplayApiEnabled: raw.dandanplayApiEnabled === true,
+    dandanplayApiUrl:
+      normalizeDandanplayApiUrl(raw.dandanplayApiUrl) || DEFAULT_ANIME_COMPANION_SETTINGS.dandanplayApiUrl,
+    dandanplayApiToken: String(raw.dandanplayApiToken || "").trim(),
+    clipFormat,
+    clipDurationSec: Math.round(clampNumber(raw.clipDurationSec, 1.5, 8.0, DEFAULT_ANIME_COMPANION_SETTINGS.clipDurationSec) * 10) / 10,
+    clipWidth: Math.round(clampNumber(raw.clipWidth, 320, 1280, DEFAULT_ANIME_COMPANION_SETTINGS.clipWidth)),
+    clipFps: Math.round(clampNumber(raw.clipFps, 8, 24, DEFAULT_ANIME_COMPANION_SETTINGS.clipFps)),
+    clipIncludeAudio: raw.clipIncludeAudio === true,
+    shortcutCaptureFrame: normalizeShortcutSpec(raw.shortcutCaptureFrame, DEFAULT_ANIME_COMPANION_SETTINGS.shortcutCaptureFrame),
+    shortcutCaptureClip: normalizeShortcutSpec(raw.shortcutCaptureClip, DEFAULT_ANIME_COMPANION_SETTINGS.shortcutCaptureClip),
+    shortcutSubmitNote: submitShortcut,
+    autoBlurAfterSubmit: raw.autoBlurAfterSubmit !== false,
     resumePositions: pruneResumePositions(raw.resumePositions)
-  };
-  plugin.settings.animeCompanion = norm;
-  return norm;
+  });
+  return target;
 }
 
 /* ==================== 断点记忆（resumePositions） ==================== */
@@ -346,6 +416,14 @@ function computeTitleSimilarity(cleanTitleNorm, animeCandidateNorm) {
   return 0;
 }
 
+function isGenericPlayerWindowTitle(rawTitle) {
+  const s = normalizeUnicodeNfc(String(rawTitle || "")).trim();
+  if (!s) return true;
+  return /^(?:弹弹play(?:\s*(?:播放器|概念版|客户端|桌面版|v[\d.]+))?|dandanplay(?:\s*(?:player|desktop))?|vlc(?:\s+media\s+player)?|(?:daum\s+)?potplayer(?:\s*(?:mini)?(?:64|32)?)?|mpv(?:\s+media\s+player)?|mpc-(?:hc|be)(?:\s*x(?:64|86))?|iina|媒体库|播放列表|视频播放)$/i.test(
+    s
+  );
+}
+
 function matchPlayerSampleToVaultAnime(plugin, sample, vaultItems = [], recentLaunchHint = null) {
   if (!sample || typeof sample !== "object") return null;
   const effectiveHint = recentLaunchHint || (plugin && plugin._bmMediaCompanionRuntime ? plugin._bmMediaCompanionRuntime.recentLaunchHint : null);
@@ -360,7 +438,7 @@ function matchPlayerSampleToVaultAnime(plugin, sample, vaultItems = [], recentLa
   const cleanedStemLower = stripFileExtension(cleanedTitle).toLowerCase();
   const nowMs = Date.now();
 
-  // 优先级 1：匹配馆内刚启动的 recentLaunchHint（核对 IPC / 路径 / 文件名 / 作品名）
+  // 优先级 1：匹配馆内刚启动的 recentLaunchHint（核对 IPC / 路径 / 文件名 / 作品名 / 弹弹play 无标题自绘窗兜底）
   if (effectiveHint && effectiveHint.item) {
     const ageMs = nowMs - (Number(effectiveHint.startedAtMs) || 0);
     if (ageMs >= -5000 && ageMs <= 6 * 3600 * 1000) {
@@ -384,10 +462,21 @@ function matchPlayerSampleToVaultAnime(plugin, sample, vaultItems = [], recentLa
       const hintNameNorm = normalizeMatchText(effectiveHint.item.name || "");
       const cleanedNorm = normalizeMatchText(cleanedTitle);
       const titleMatchHint = Boolean(samePlayerKind && hintNameNorm && computeTitleSimilarity(cleanedNorm, hintNameNorm) >= 0.74);
+      // 弹弹play 等自绘无边框播放器常仅显示「弹弹play」或空标题，若刚由本馆点「播放第X集」拉起对应播放器且窗口存活，直接按启动上下文精准绑定
+      const genericWindowHintMatch = Boolean(
+        samePlayerKind &&
+          ageMs <= 45 * 60 * 1000 &&
+          (sample.playerKind === "dandanplay" ||
+            effectiveHint.playerKind === "dandanplay" ||
+            sample.playerKind === "vlc" ||
+            sample.playerKind === "mpc" ||
+            effectiveHint.playerKind === "system") &&
+          isGenericPlayerWindowTitle(cleanedTitle)
+      );
 
-      if (sameIpc || samePath || sameFile || (titleMatchHint && ageMs < 90 * 60 * 1000)) {
+      if (sameIpc || samePath || sameFile || (titleMatchHint && ageMs < 90 * 60 * 1000) || genericWindowHintMatch) {
         // 如果窗口标题已切换到下一集，同步解析当前真实集数
-        const titleMeta = cleanedTitle ? noteUtils.parseVideoEpisodeMeta(cleanedTitle) : null;
+        const titleMeta = cleanedTitle && !isGenericPlayerWindowTitle(cleanedTitle) ? noteUtils.parseVideoEpisodeMeta(cleanedTitle) : null;
         const parsedEp =
           titleMeta && !titleMeta.isExtra && Number.isFinite(Number(titleMeta.episode)) && Number(titleMeta.episode) > 0
             ? Number(titleMeta.episode)
@@ -409,7 +498,7 @@ function matchPlayerSampleToVaultAnime(plugin, sample, vaultItems = [], recentLa
           episode: parsedEp,
           videoPath: resolvedVideoPath,
           cleanedTitle,
-          matchedBy: "launch_hint",
+          matchedBy: genericWindowHintMatch && !samePath && !sameFile && !titleMatchHint ? "launch_hint_generic_window" : "launch_hint",
           precision: classifyPlayerSamplePrecision(sample)
         };
       }
@@ -765,6 +854,191 @@ async function captureMpvScreenshot(ipcPath, targetPath) {
   return await sendMpvIpcCommand(ipcPath, ["screenshot-to-file", String(targetPath), "video"], 2500);
 }
 
+/* ==================== 弹弹play PC 官方本地远程访问 HTTP API ==================== */
+
+function requestDirectHttpJson(fullUrl, opts = {}) {
+  return new Promise((resolve) => {
+    if (!fullUrl || !isDesktopNodeAvailable()) {
+      resolve({ ok: false, status: 0, error: "unavailable" });
+      return;
+    }
+    let parsed = null;
+    try {
+      parsed = new URL(fullUrl);
+    } catch (_) {
+      resolve({ ok: false, status: 0, error: "invalid_url" });
+      return;
+    }
+    const modName = parsed.protocol === "https:" ? "https" : "http";
+    const httpMod = tryRequireNode(modName);
+    if (!httpMod || typeof httpMod.request !== "function") {
+      resolve({ ok: false, status: 0, error: "no_http" });
+      return;
+    }
+    const headers = Object.assign({ Accept: "application/json" }, opts.headers || {});
+    const timeoutMs = Math.max(250, Number(opts.timeoutMs) || 900);
+    let settled = false;
+    const finish = (res) => {
+      if (settled) return;
+      settled = true;
+      resolve(res);
+    };
+    try {
+      const req = httpMod.request(
+        {
+          protocol: parsed.protocol,
+          hostname: parsed.hostname,
+          port: parsed.port || (parsed.protocol === "https:" ? 443 : 80),
+          path: `${parsed.pathname}${parsed.search}`,
+          method: opts.method || "GET",
+          headers,
+          timeout: timeoutMs
+        },
+        (res) => {
+          let raw = "";
+          res.setEncoding("utf8");
+          res.on("data", (chunk) => {
+            if (raw.length < 256 * 1024) raw += chunk;
+          });
+          res.on("end", () => {
+            const status = Number(res.statusCode) || 0;
+            let json = null;
+            if (raw.trim()) {
+              try {
+                json = JSON.parse(raw);
+              } catch (_) {}
+            }
+            finish({ ok: status >= 200 && status < 300, status, json, text: raw });
+          });
+        }
+      );
+      req.on("timeout", () => {
+        try { req.destroy(); } catch (_) {}
+        finish({ ok: false, status: 0, error: "timeout" });
+      });
+      req.on("error", (err) => {
+        finish({ ok: false, status: 0, error: err?.code || err?.message || "network_error" });
+      });
+      req.end();
+    } catch (err) {
+      finish({ ok: false, status: 0, error: err?.message || "request_failed" });
+    }
+  });
+}
+
+function buildDandanplayApiEndpoint(baseUrl, apiPath, token = "") {
+  const cleanBase = normalizeDandanplayApiUrl(baseUrl);
+  if (!cleanBase) return "";
+  const cleanPath = String(apiPath || "").startsWith("/") ? apiPath : `/${apiPath}`;
+  const t = String(token || "").trim();
+  return t ? `${cleanBase}${cleanPath}?token=${encodeURIComponent(t)}` : `${cleanBase}${cleanPath}`;
+}
+
+function parseDandanplayCurrentVideoPayload(data) {
+  if (!data || typeof data !== "object") return null;
+  const durRaw = Number(data.Duration ?? data.duration ?? 0);
+  const posRaw = Number(data.Position ?? data.position ?? 0);
+  if (!Number.isFinite(durRaw) || durRaw <= 0) return null;
+  // 官方文档 Duration 为毫秒，Position 为 0.0~1.0 比例（若接口返回毫秒则自动兼容）
+  const durationMs = Math.round(durRaw);
+  const positionMs =
+    Number.isFinite(posRaw) && posRaw >= 0
+      ? posRaw <= 1.005
+        ? Math.round(posRaw * durationMs)
+        : Math.round(posRaw)
+      : 0;
+  const playingFlag = data.Playing ?? data.playing;
+  const playState =
+    playingFlag === true ? "playing" : playingFlag === false ? "paused" : "unknown";
+  const animeTitle = String(data.AnimeTitle ?? data.animeTitle ?? "").trim();
+  const epTitle = String(data.EpisodeTitle ?? data.episodeTitle ?? "").trim();
+  const combinedTitle = [animeTitle, epTitle].filter(Boolean).join(" ").trim();
+  return {
+    ok: true,
+    hwnd: 0,
+    pid: 0,
+    exe: "dandanplay.exe",
+    path: "",
+    title: combinedTitle,
+    videoPath: String(data.Path ?? data.path ?? "").trim(),
+    playerKind: "dandanplay",
+    dandanApi: true,
+    precision: "exact_ms",
+    positionMs: Math.max(0, Math.min(durationMs, positionMs)),
+    durationMs,
+    playState
+  };
+}
+
+async function queryDandanplayRemoteApiState(cfg, timeoutMs = 850) {
+  if (!cfg || !cfg.dandanplayApiEnabled) return null;
+  const baseUrl = normalizeDandanplayApiUrl(cfg.dandanplayApiUrl);
+  if (!baseUrl) return null;
+  const token = String(cfg.dandanplayApiToken || "").trim();
+  const url = buildDandanplayApiEndpoint(baseUrl, "/api/v1/current/video", token);
+  const headers = token ? { Authorization: `Bearer ${token}` } : {};
+  const res = await requestDirectHttpJson(url, { headers, timeoutMs });
+  if (!res || !res.ok || !res.json) return null;
+  return parseDandanplayCurrentVideoPayload(res.json);
+}
+
+async function sendDandanplayRemoteControl(cfg, action, seekMs = 0) {
+  if (!cfg || !cfg.dandanplayApiEnabled) return { ok: false, error: "disabled" };
+  const baseUrl = normalizeDandanplayApiUrl(cfg.dandanplayApiUrl);
+  if (!baseUrl) return { ok: false, error: "no_url" };
+  const token = String(cfg.dandanplayApiToken || "").trim();
+  const headers = token ? { Authorization: `Bearer ${token}` } : {};
+  let apiPath = "";
+  if (action === "play") apiPath = "/api/v1/control/play";
+  else if (action === "pause") apiPath = "/api/v1/control/pause";
+  else if (action === "seek") apiPath = `/api/v1/control/seek/${Math.max(0, Math.round(Number(seekMs) || 0))}`;
+  else return { ok: false, error: "unknown_action" };
+  const url = buildDandanplayApiEndpoint(baseUrl, apiPath, token);
+  const res = await requestDirectHttpJson(url, { headers, timeoutMs: 900 });
+  return { ok: Boolean(res && res.ok), status: res ? res.status : 0, error: res?.error || "" };
+}
+
+async function testDandanplayRemoteApi(plugin, overrideUrl = "", overrideToken = "") {
+  const cfg = ensureAnimeCompanionSettings(plugin);
+  const baseUrl = normalizeDandanplayApiUrl(overrideUrl || cfg.dandanplayApiUrl);
+  const token = String(overrideToken !== undefined && overrideToken !== "" ? overrideToken : cfg.dandanplayApiToken || "").trim();
+  if (!baseUrl) {
+    return { ok: false, message: "请先填写弹弹play 远程访问地址（如 http://127.0.0.1:80）。" };
+  }
+  const welcomeUrl = buildDandanplayApiEndpoint(baseUrl, "/api/v1/welcome", token);
+  const headers = token ? { Authorization: `Bearer ${token}` } : {};
+  const welcomeRes = await requestDirectHttpJson(welcomeUrl, { headers, timeoutMs: 1800 });
+  if (!welcomeRes || !welcomeRes.ok) {
+    if (welcomeRes && welcomeRes.status === 401) {
+      return { ok: false, message: "已连上弹弹play，但客户端开启了 API 密钥验证，请填入正确的远程访问密钥。" };
+    }
+    return {
+      ok: false,
+      message: `未能连接到 ${baseUrl}。请先打开弹弹play → 设置 → 远程访问 → 开启「启用远程访问」并核对端口号。`
+    };
+  }
+  const needToken = Boolean(welcomeRes.json && (welcomeRes.json.tokenRequired || welcomeRes.json.TokenRequired));
+  const curUrl = buildDandanplayApiEndpoint(baseUrl, "/api/v1/current/video", token);
+  const curRes = await requestDirectHttpJson(curUrl, { headers, timeoutMs: 1400 });
+  if (curRes && curRes.status === 401) {
+    return { ok: false, message: "弹弹play 已开启 API 密钥验证，请在下方填入对应的远程访问密钥。" };
+  }
+  const parsed = curRes && curRes.ok ? parseDandanplayCurrentVideoPayload(curRes.json) : null;
+  if (parsed) {
+    const posStr = noteUtils.formatSecondsToTimestamp(Math.floor(parsed.positionMs / 1000), false);
+    return {
+      ok: true,
+      message: `连接成功！当前正在播放《${parsed.title || "当前视频"}》（${posStr}），已自动升级为秒级同步与自动暂停。`
+    };
+  }
+  return {
+    ok: true,
+    message: needToken && !token
+      ? "已连上弹弹play，但检测到客户端需要 API 密钥，建议补充密钥以解锁全部控制。"
+      : "连接成功！弹弹play 远程访问接口正常（当前暂未播放视频，开始播放后将自动秒级同步进度）。"
+  };
+}
+
 /* ==================== 实时 3 行字幕快摘缓存 ==================== */
 
 function getCompanionRuntime(plugin) {
@@ -936,20 +1210,239 @@ async function saveBufferAsReviewImageToVault(plugin, item, buf, ext = "jpg", sc
       : absFileUrl;
 
   const extLower = String(ext || "jpg").toLowerCase();
+  const isVideo = extLower === "mp4" || extLower === "webm" || extLower === "mov";
   const mime =
-    extLower === "png" ? "image/png" : extLower === "webp" ? "image/webp" : "image/jpeg";
+    extLower === "png"
+      ? "image/png"
+      : extLower === "webp"
+      ? "image/webp"
+      : extLower === "gif"
+      ? "image/gif"
+      : extLower === "mp4"
+      ? "video/mp4"
+      : extLower === "webm"
+      ? "video/webm"
+      : "image/jpeg";
   const dataUrl =
-    buf.length <= 4 * 1024 * 1024
+    !isVideo && buf.length <= 4 * 1024 * 1024
       ? `data:${mime};base64,${Buffer.from(buf).toString("base64")}`
       : "";
 
   return {
     path: vaultRelPath,
     fileName,
+    ext: extLower,
+    mediaKind: isVideo ? "video" : extLower === "gif" || extLower === "webp" ? "animated_or_image" : "image",
     resourceUrl,
     absFileUrl,
     fileUrl: dataUrl || absFileUrl || resourceUrl
   };
+}
+
+function computeRetroactiveClipWindow(positionSec, durationSec = 3.5, videoDurationSec = 0) {
+  const reqDur = clampNumber(durationSec, 1.5, 8.0, 3.5);
+  let endSec = Number(positionSec);
+  if (!Number.isFinite(endSec) || endSec <= 0) return null;
+  if (Number.isFinite(Number(videoDurationSec)) && Number(videoDurationSec) > 0) {
+    endSec = Math.min(endSec, Number(videoDurationSec));
+  }
+  const startSec = Math.max(0, endSec - reqDur);
+  const actualDuration = Math.max(0.8, Math.min(reqDur, endSec - startSec));
+  return {
+    startSec: Math.round(startSec * 100) / 100,
+    endSec: Math.round(endSec * 100) / 100,
+    durationSec: Math.round(actualDuration * 100) / 100
+  };
+}
+
+function buildRetroactiveClipFfmpegArgs({
+  videoPath,
+  startSec,
+  durationSec,
+  format = "webp",
+  width = 640,
+  fps = 15,
+  includeAudio = false,
+  outputPath
+}) {
+  const fmt = format === "gif" || format === "mp4" ? format : "webp";
+  const w = Math.round(clampNumber(width, 320, 1280, 640));
+  const r = Math.round(clampNumber(fps, 8, 24, 15));
+  const ss = Math.max(0, Number(startSec) || 0).toFixed(2);
+  const dur = Math.max(0.8, Number(durationSec) || 3.5).toFixed(2);
+  const baseScale = `fps=${r},scale='min(${w},iw)':-2:flags=lanczos`;
+
+  if (fmt === "gif") {
+    const vf = `${baseScale},split[s0][s1];[s0]palettegen=max_colors=128:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3:diff_mode=rectangle`;
+    return ["-nostdin", "-ss", ss, "-i", videoPath, "-t", dur, "-an", "-vf", vf, "-loop", "0", "-y", outputPath];
+  }
+  if (fmt === "mp4") {
+    const audioArgs = includeAudio ? ["-c:a", "aac", "-b:a", "128k"] : ["-an"];
+    return [
+      "-nostdin",
+      "-ss",
+      ss,
+      "-i",
+      videoPath,
+      "-t",
+      dur,
+      ...audioArgs,
+      "-vf",
+      baseScale,
+      "-c:v",
+      "libx264",
+      "-preset",
+      "veryfast",
+      "-crf",
+      "23",
+      "-pix_fmt",
+      "yuv420p",
+      "-movflags",
+      "+faststart",
+      "-y",
+      outputPath
+    ];
+  }
+  // 默认动态 WebP：体积小（仅 GIF 约 1/6）、24 位真彩无色带、Obsidian 原生流畅动播
+  return [
+    "-nostdin",
+    "-ss",
+    ss,
+    "-i",
+    videoPath,
+    "-t",
+    dur,
+    "-an",
+    "-vf",
+    baseScale,
+    "-vcodec",
+    "libwebp",
+    "-lossless",
+    "0",
+    "-compression_level",
+    "4",
+    "-q:v",
+    "76",
+    "-loop",
+    "0",
+    "-preset",
+    "picture",
+    "-y",
+    outputPath
+  ];
+}
+
+async function captureRetroactiveAnimeClip(plugin, ctx = {}) {
+  if (!plugin || !isDesktopNodeAvailable() || isMobileEnv()) {
+    return { ok: false, reason: "mobile", hint: "当前环境不支持本地视频动态切片" };
+  }
+  const fsMod = tryRequireNode("fs");
+  const pathMod = tryRequireNode("path");
+  const osMod = tryRequireNode("os");
+  const cp = tryRequireNode("child_process");
+  if (!fsMod || !pathMod || !osMod || !cp || typeof cp.execFile !== "function") {
+    return { ok: false, reason: "no_node", hint: "当前环境无法调用 FFmpeg 截取动态片段" };
+  }
+
+  const cfg = ensureAnimeCompanionSettings(plugin);
+  const item = ctx.item || null;
+  const ep = Math.max(1, parseInt(ctx.episode, 10) || 1);
+  const scopeCode = `EP${String(ep).padStart(2, "0")}`;
+  const videoPath = String(ctx.videoPath || "").trim();
+  if (!videoPath || !fsMod.existsSync(videoPath)) {
+    return { ok: false, reason: "no_video_file", hint: "未找到当前集对应的本地视频文件，无法回溯截取动态片段" };
+  }
+
+  const posSec = ctx.positionSec !== null && ctx.positionSec !== undefined ? Number(ctx.positionSec) : NaN;
+  if (!Number.isFinite(posSec) || posSec <= 0.3) {
+    return {
+      ok: false,
+      reason: "no_exact_position",
+      hint: "暂未获取到精确播放秒数：请先在上方填入时间码，或开启弹弹play远程访问 / 使用 PotPlayer、MPV 后再一键截取动态片段"
+    };
+  }
+
+  let ffmpegBin = "";
+  try {
+    const mh = require("./multi-hall-archive-service.js");
+    if (mh && typeof mh.resolveFfmpegExecutable === "function") {
+      ffmpegBin = mh.resolveFfmpegExecutable(plugin) || "";
+    }
+  } catch (_) {}
+  if (!ffmpegBin) {
+    return { ok: false, reason: "no_ffmpeg", hint: "未检测到本机 FFmpeg，请在插件设置中配置 FFmpeg 路径后再截取动态片段" };
+  }
+
+  const format = ctx.format === "gif" || ctx.format === "mp4" || ctx.format === "webp" ? ctx.format : cfg.clipFormat || "webp";
+  const durationSec = ctx.durationSec !== undefined ? Number(ctx.durationSec) : cfg.clipDurationSec;
+  const width = ctx.width !== undefined ? Number(ctx.width) : cfg.clipWidth;
+  const fps = ctx.fps !== undefined ? Number(ctx.fps) : cfg.clipFps;
+  const includeAudio = ctx.includeAudio !== undefined ? Boolean(ctx.includeAudio) : Boolean(cfg.clipIncludeAudio);
+
+  const win = computeRetroactiveClipWindow(posSec, durationSec, ctx.videoDurationSec || 0);
+  if (!win) {
+    return { ok: false, reason: "invalid_window", hint: "当前时间点过早，请播放超过 1 秒后再截取动态片段" };
+  }
+
+  const tmpDir = pathMod.join(osMod.tmpdir(), "bangumi-manager-frame-cap");
+  fsMod.mkdirSync(tmpDir, { recursive: true });
+  const tmpOut = pathMod.join(tmpDir, `ff_clip_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.${format}`);
+  const ffArgs = buildRetroactiveClipFfmpegArgs({
+    videoPath,
+    startSec: win.startSec,
+    durationSec: win.durationSec,
+    format,
+    width,
+    fps,
+    includeAudio,
+    outputPath: tmpOut
+  });
+
+  const ffRes = await new Promise((resolve) => {
+    cp.execFile(
+      ffmpegBin,
+      ffArgs,
+      { windowsHide: true, timeout: 30000, maxBuffer: 4 * 1024 * 1024 },
+      (err, _stdout, stderr) => {
+        resolve({
+          ok: !err && fsMod.existsSync(tmpOut),
+          error: err ? String(stderr || err.message || "").slice(-220) : ""
+        });
+      }
+    );
+  });
+
+  if (!ffRes.ok) {
+    try { if (fsMod.existsSync(tmpOut)) fsMod.unlinkSync(tmpOut); } catch (_) {}
+    return {
+      ok: false,
+      reason: "ffmpeg_failed",
+      hint: `动态片段截取失败${format === "webp" ? "（若当前 FFmpeg 未内置 libwebp，可在设置里切为 GIF 或 MP4）" : ""}：${ffRes.error || "请稍后重试"}`
+    };
+  }
+
+  try {
+    const buf = fsMod.readFileSync(tmpOut);
+    if (!buf || buf.length === 0) {
+      return { ok: false, reason: "empty_clip", hint: "截取结果为空，请检查视频文件是否可读" };
+    }
+    const saved = await saveBufferAsReviewImageToVault(plugin, item, buf, format, scopeCode);
+    return Object.assign(
+      {
+        ok: true,
+        method: `ffmpeg_clip_${format}`,
+        format,
+        startSec: win.startSec,
+        endSec: win.endSec,
+        durationSec: win.durationSec,
+        bytes: buf.length,
+        isAnimatedClip: true
+      },
+      saved
+    );
+  } finally {
+    try { if (fsMod.existsSync(tmpOut)) fsMod.unlinkSync(tmpOut); } catch (_) {}
+  }
 }
 
 async function captureCleanAnimeFrame(plugin, ctx = {}) {
@@ -1056,17 +1549,28 @@ async function pauseActiveCompanionPlayer(plugin) {
       ses.playState = "paused";
       return { ok: true, playerKind: "potplayer" };
     }
+  } else if (ses.playerKind === "dandanplay" && ses.dandanApi && cfg.dandanplayApiEnabled) {
+    const res = await sendDandanplayRemoteControl(cfg, "pause");
+    if (res && res.ok) {
+      rt.pausedByPlugin = true;
+      ses.playState = "paused";
+      return { ok: true, playerKind: "dandanplay" };
+    }
   }
   return { ok: false };
 }
 
-async function resumeActiveCompanionPlayerIfPausedByPlugin(plugin) {
+async function resumeActiveCompanionPlayer(plugin, opts = {}) {
   if (!plugin || !isDesktopNodeAvailable()) return { ok: false };
   const rt = getCompanionRuntime(plugin);
-  if (!rt.pausedByPlugin) return { ok: false, skipped: true };
-  rt.pausedByPlugin = false;
   const ses = rt.activeSession;
+  const forceIfPaused = Boolean(opts && opts.forceIfPaused);
+  if (!rt.pausedByPlugin && !(forceIfPaused && ses && ses.playState === "paused")) {
+    return { ok: false, skipped: true };
+  }
+  rt.pausedByPlugin = false;
   if (!ses) return { ok: false };
+  const cfg = ensureAnimeCompanionSettings(plugin);
 
   if (ses.playerKind === "mpv" && ses.ipcPath) {
     const res = await setMpvPaused(ses.ipcPath, false);
@@ -1079,7 +1583,16 @@ async function resumeActiveCompanionPlayerIfPausedByPlugin(plugin) {
     if (res && res.ok) ses.playState = "playing";
     return res;
   }
+  if (ses.playerKind === "dandanplay" && ses.dandanApi && cfg.dandanplayApiEnabled) {
+    const res = await sendDandanplayRemoteControl(cfg, "play");
+    if (res && res.ok) ses.playState = "playing";
+    return res;
+  }
   return { ok: false };
+}
+
+async function resumeActiveCompanionPlayerIfPausedByPlugin(plugin) {
+  return await resumeActiveCompanionPlayer(plugin, { forceIfPaused: false });
 }
 
 async function seekActiveCompanionPlayer(plugin, targetSec) {
@@ -1088,12 +1601,16 @@ async function seekActiveCompanionPlayer(plugin, targetSec) {
   const rt = getCompanionRuntime(plugin);
   const ses = rt.activeSession;
   if (!ses) return { ok: false };
+  const cfg = ensureAnimeCompanionSettings(plugin);
   if (ses.playerKind === "mpv" && ses.ipcPath) {
     return await sendMpvIpcCommand(ses.ipcPath, ["seek", sec, "absolute"], 900);
   }
   if (ses.playerKind === "potplayer" && ses.hwnd > 0) {
     const tracker = require("./game-playtime-tracker-service.js");
     return await tracker.sendPotPlayerWindowCommand(plugin, ses.hwnd, "seek", Math.round(sec * 1000));
+  }
+  if (ses.playerKind === "dandanplay" && ses.dandanApi && cfg.dandanplayApiEnabled) {
+    return await sendDandanplayRemoteControl(cfg, "seek", Math.round(sec * 1000));
   }
   return { ok: false };
 }
@@ -1181,13 +1698,15 @@ function registerRecentPlayerLaunch(plugin, launchCtx = {}) {
     }
   } catch (_) {}
 
-  // 若开启伴随服务，短延迟后立即探查一次，快速唤醒侧边胶囊
+  // 若开启伴随服务，在 1.1s 与 2.8s 连续探查，覆盖 PotPlayer 快启与弹弹play/VLC 冷启动耗时
   const cfg = ensureAnimeCompanionSettings(plugin);
   if (cfg.enabled && isDesktopNodeAvailable() && !isMobileEnv() && !launchCtx.skipAutoPoll) {
-    const tid = setTimeout(() => {
-      if (!plugin.unloaded) pollMediaCompanionOnce(plugin).catch(() => {});
-    }, 1100);
-    if (tid && typeof tid.unref === "function") tid.unref();
+    for (const delayMs of [1100, 2800]) {
+      const tid = setTimeout(() => {
+        if (!plugin.unloaded) pollMediaCompanionOnce(plugin).catch(() => {});
+      }, delayMs);
+      if (tid && typeof tid.unref === "function") tid.unref();
+    }
   }
   return hint;
 }
@@ -1244,6 +1763,14 @@ async function pollMediaCompanionOnce(plugin) {
     }
     rt.activeMpvIpcs = aliveIpcs;
 
+    // 1.5 若开启弹弹play 官方本地远程访问 HTTP API，优先直连获取秒级播放状态
+    if (cfg.dandanplayApiEnabled && cfg.dandanplayApiUrl) {
+      const ddState = await queryDandanplayRemoteApiState(cfg, 800);
+      if (ddState && ddState.ok) {
+        samples.push(ddState);
+      }
+    }
+
     // 2. 通过统一原生守卫查询可见视频播放器窗口（PotPlayer Win32 / 弹弹play / VLC / MPC / 外部 MPV）
     const shouldQueryExternal =
       cfg.autoDetectExternalPlayer ||
@@ -1257,10 +1784,32 @@ async function pollMediaCompanionOnce(plugin) {
         autoCompile: true
       });
       if (Array.isArray(nativePlayers)) {
+        // 对同 PID 的多窗口样本优先保留有非空标题的窗口（适配弹弹play 自绘窗）
+        const dedupedNative = [];
+        const byPid = new Map();
         for (const np of nativePlayers) {
           if (!np) continue;
-          // 避免与已直连的 MPV IPC 重复
+          const pidKey = Number(np.pid) > 0 ? `${np.playerKind}:${np.pid}` : "";
+          if (!pidKey) {
+            dedupedNative.push(np);
+            continue;
+          }
+          const prev = byPid.get(pidKey);
+          if (!prev) {
+            byPid.set(pidKey, np);
+          } else {
+            const prevScore = (prev.precision === "exact_ms" ? 4 : 0) + (prev.title && !isGenericPlayerWindowTitle(prev.title) ? 2 : prev.title ? 1 : 0);
+            const curScore = (np.precision === "exact_ms" ? 4 : 0) + (np.title && !isGenericPlayerWindowTitle(np.title) ? 2 : np.title ? 1 : 0);
+            if (curScore > prevScore) byPid.set(pidKey, np);
+          }
+        }
+        for (const np of byPid.values()) dedupedNative.push(np);
+
+        for (const np of dedupedNative) {
+          if (!np) continue;
+          // 避免与已直连的 MPV IPC 或弹弹play HTTP API 重复
           if (np.playerKind === "mpv" && samples.some((s) => s.playerKind === "mpv" && s.ipcPath)) continue;
+          if (np.playerKind === "dandanplay" && samples.some((s) => s.playerKind === "dandanplay" && s.dandanApi)) continue;
           samples.push(np);
         }
       }
@@ -1315,6 +1864,7 @@ async function pollMediaCompanionOnce(plugin) {
     ses.playerKind = matchedSample.playerKind || "custom";
     ses.hwnd = Number(matchedSample.hwnd) || 0;
     ses.ipcPath = matchedSample.ipcPath || "";
+    ses.dandanApi = Boolean(matchedSample.dandanApi);
     ses.playState = matchedSample.playState || "unknown";
 
     const stepRes = evaluateWatchProgressStep(ses, matchedSample, cfg);
@@ -1467,10 +2017,18 @@ function stopAnimeCompanionService(plugin) {
   rt.activeSession = null;
   rt.pausedByPlugin = false;
   rt.subtitleCache.clear();
+  try {
+    const capSvc = require("./game-floating-capsule-service.js");
+    if (capSvc && typeof capSvc.deactivateAnimeSideCapsule === "function") {
+      capSvc.deactivateAnimeSideCapsule(plugin);
+    }
+  } catch (_) {}
 }
 
 module.exports = {
   DEFAULT_ANIME_COMPANION_SETTINGS,
+  normalizeShortcutSpec,
+  normalizeDandanplayApiUrl,
   ensureAnimeCompanionSettings,
   getAnimeCompanionKey,
   makeResumeKey,
@@ -1479,6 +2037,7 @@ module.exports = {
   clearResumePosition,
   clearCompletedResumePositions,
   stripPlayerWindowTitleSuffix,
+  isGenericPlayerWindowTitle,
   classifyPlayerSamplePrecision,
   matchPlayerSampleToVaultAnime,
   createWatchSessionState,
@@ -1489,11 +2048,19 @@ module.exports = {
   queryMpvIpcState,
   setMpvPaused,
   captureMpvScreenshot,
+  parseDandanplayCurrentVideoPayload,
+  queryDandanplayRemoteApiState,
+  sendDandanplayRemoteControl,
+  testDandanplayRemoteApi,
+  computeRetroactiveClipWindow,
+  buildRetroactiveClipFfmpegArgs,
+  captureRetroactiveAnimeClip,
   registerRecentPlayerLaunch,
   getNearbySubtitlesForAnime,
   saveBufferAsReviewImageToVault,
   captureCleanAnimeFrame,
   pauseActiveCompanionPlayer,
+  resumeActiveCompanionPlayer,
   resumeActiveCompanionPlayerIfPausedByPlugin,
   seekActiveCompanionPlayer,
   markCompanionEpisodeWatched,

@@ -549,12 +549,22 @@ function openGameStatsPanel(game, ctx, hostRoot, onChange) {
   });
   const themeAttr = (hostRoot && hostRoot.getAttribute && hostRoot.getAttribute("data-bm7-theme")) || (ctx.appearance && ctx.appearance.theme) || "follow";
   const motionAttr = (hostRoot && hostRoot.getAttribute && hostRoot.getAttribute("data-bm7-motion")) || (ctx.appearance && ctx.appearance.motion === false ? "off" : "on");
+  const motionTierAttr =
+    (hostRoot && hostRoot.getAttribute && hostRoot.getAttribute("data-bm7-motion-tier")) ||
+    (ctx.appearance && ctx.appearance.motionLevel) ||
+    (motionAttr === "off" ? "off" : "full");
+  const celFxAttr =
+    (hostRoot && hostRoot.getAttribute && hostRoot.getAttribute("data-bm8-cel-fx")) ||
+    (ctx.appearance && ctx.appearance.celFx) ||
+    "prism";
   const drawer = h("div.bm7-root.bm7-drawer", {
     attr: {
       role: "dialog",
       "aria-label": `${game.title} 详情与统计`,
       "data-bm7-theme": themeAttr,
-      "data-bm7-motion": motionAttr
+      "data-bm7-motion": motionAttr,
+      "data-bm7-motion-tier": motionTierAttr,
+      "data-bm8-cel-fx": celFxAttr
     }
   });
   const sheet = h("div.bm7-drawer-sheet");

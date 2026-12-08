@@ -1,5 +1,5 @@
 const { Notice } = require("obsidian");
-const { isMobileEnv, isDesktopNodeAvailable, tryRequireNode } = require("./platform-env.js");
+const { isMobileEnv, isDesktopNodeAvailable, tryRequireNode, openExternalUrlInSystemBrowser } = require("./platform-env.js");
 const { openLocalPathSafely } = require("./note-utils.js");
 const localMediaIndexService = require("./local-media-index-service.js");
 
@@ -33,22 +33,7 @@ const RANDOM_ANIME_SCOPES = [
 ];
 
 function openWebUrlSafely(url) {
-  if (!url) return false;
-  try {
-    if (isDesktopNodeAvailable()) {
-      const electronMod = tryRequireNode("electron");
-      if (electronMod && electronMod.shell && typeof electronMod.shell.openExternal === "function") {
-        electronMod.shell.openExternal(url);
-        return true;
-      }
-    }
-  } catch (_) {}
-  try {
-    window.open(url, "_blank", "noopener,noreferrer");
-    return true;
-  } catch (_) {
-    return false;
-  }
+  return openExternalUrlInSystemBrowser(url);
 }
 
 function getEffectiveItemScore(item) {

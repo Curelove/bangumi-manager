@@ -65,7 +65,7 @@ module.exports = String.raw`
 
 /* ====================== v0.9.9 温和「新版亮点纸签」 ====================== */
 .bm9-whatsnew-card{
-  position:relative;display:flex;flex-direction:column;gap:10px;
+  position:relative;display:flex;flex-direction:column;gap:10px;width:100%;max-width:100%;box-sizing:border-box;
   margin:0 0 14px 0;padding:13px 16px 13px 18px;border-radius:14px;
   border:1px solid color-mix(in srgb,var(--bm7-accent) 30%,var(--bm7-line));
   background:color-mix(in srgb,var(--bm7-accent) 6%,var(--bm7-surface));
@@ -81,7 +81,7 @@ module.exports = String.raw`
   display:inline-flex;align-items:center;gap:4px;padding:2px 9px;border-radius:999px;
   font-size:12px;font-weight:750;background:var(--bm7-accent);color:var(--bm7-accent-ink);flex-shrink:0;
 }
-.bm9-whatsnew-title{font-size:13.5px;font-weight:750;color:var(--bm7-ink);margin:0;line-height:1.4;}
+.bm9-whatsnew-title{font-size:13.5px;font-weight:750;color:var(--bm7-ink);margin:0;line-height:1.4;overflow-wrap:anywhere;}
 .bm9-whatsnew-close{
   appearance:none !important;-webkit-appearance:none !important;box-shadow:none !important;
   width:28px !important;height:28px !important;min-height:28px !important;padding:0 !important;
@@ -95,7 +95,7 @@ module.exports = String.raw`
   display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px 20px;
 }
 .bm9-whatsnew-item{
-  display:flex;align-items:flex-start;gap:0;font-size:12px;line-height:1.55;
+  display:flex;align-items:flex-start;gap:0;font-size:12px;line-height:1.55;overflow-wrap:anywhere;
   color:var(--bm7-ink-2);min-width:0;padding-left:10px;
   border-left:2px solid color-mix(in srgb,var(--bm7-accent) 40%,transparent);
 }
@@ -149,8 +149,12 @@ module.exports = String.raw`
 .bm9-step-popover-foot{
   display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:2px;
 }
-@media (max-width: 860px){
-  .bm9-whatsnew-list{grid-template-columns:minmax(0,1fr);gap:6px;}
+@container curator-desk (max-width: 860px){
+  .bm9-whatsnew-list{grid-template-columns:minmax(0,1fr) !important;gap:6px !important;}
+  .bm9-whatsnew-dismiss-hint{margin-left:0;width:100%;}
+}
+@container bm7stage (max-width: 860px){
+  .bm9-whatsnew-list{grid-template-columns:minmax(0,1fr) !important;gap:6px !important;}
   .bm9-whatsnew-dismiss-hint{margin-left:0;width:100%;}
 }
 @container bm7stage (min-width: 720px) and (max-width: 1079px){
@@ -278,8 +282,8 @@ module.exports = String.raw`
 
 @container bm7stage (max-width: 719px){
   .bm7-hero{grid-template-columns:minmax(0,1fr);}
-  .bm7-hero-main{grid-template-columns:auto minmax(0,1fr);gap:16px;padding:0 16px 14px;}
-  .bm7-hero-plate{width:clamp(96px,28cqw,138px);margin-top:-16px;}
+  .bm7-hero-main{grid-template-columns:auto minmax(0,1fr);gap:14px;padding:0 16px 14px;}
+  .bm7-hero-plate{width:clamp(96px,22cqw,128px);margin-top:-16px;}
   .bm7-hero-info{padding-top:14px;gap:8px;}
   .bm7-hero-rail{flex-direction:row;padding:0 16px 16px;overflow-x:auto;overflow-y:hidden;height:auto;min-height:0;}
   .bm7-rail-item{width:44px;}
@@ -290,17 +294,27 @@ module.exports = String.raw`
 @container bm7stage (max-width: 480px){
   .bm7-hero-main{grid-template-columns:92px minmax(0,1fr);gap:10px 12px;padding:0 12px 12px;}
   .bm7-hero-plate{position:relative;top:auto;right:auto;width:92px;margin-top:-12px;padding:4px;}
-  .bm7-hero-score{right:4px;bottom:6px;min-width:30px;height:20px;padding:0 5px;font-size:11px;border-radius:5px;}
-  .bm7-hero-myscore{left:4px;top:6px;height:20px;padding:0 5px;font-size:11px;border-radius:5px;}
+  .bm7-hero-score{right:4px;bottom:6px;min-width:30px;height:20px;padding:0 5px;font-size:12px;border-radius:5px;}
+  .bm7-hero-myscore{left:4px;top:6px;height:20px;padding:0 5px;font-size:12px;border-radius:5px;}
   .bm7-hero-info{padding-top:10px;padding-right:0;gap:7px;}
   .bm7-hero-tabs{max-width:100%;overflow-x:auto;scrollbar-width:none;gap:2px;padding:2px;}
   .bm7-hero-tabs::-webkit-scrollbar{display:none;}
-  .bm7-hero-tabs .bm7-seg-btn{padding:0 7px !important;font-size:11.5px !important;gap:3px !important;height:28px !important;}
+  .bm7-hero-tabs .bm7-seg-btn{padding:0 7px !important;font-size:12px !important;gap:3px !important;height:28px !important;}
   .bm7-hero-title{font-size:17px;}
   .bm7-hero-actions{display:flex;flex-wrap:wrap;gap:6px;}
   .bm7-hero-actions .bm7-btn{height:34px;padding:0 10px;font-size:12px;}
   .bm7-hero-tools .bm7-btn.is-icon{width:34px;height:34px;}
   .bm7-hero-rail{padding:0 12px 12px;}
+}
+@container bm7stage (max-width: 440px){
+  .bm7-hero-main{grid-template-columns:minmax(0,1fr);gap:10px;padding:0 12px 12px;}
+  .bm7-hero-plate{width:104px;margin:-14px 0 0;justify-self:start;}
+  .bm7-hero-info{padding-top:2px;gap:8px;min-width:0;}
+  .bm7-hero-actions{width:100%;display:flex;flex-wrap:wrap;align-items:stretch;gap:6px;}
+  .bm7-hero-actions > .bm7-btn,.bm7-hero-actions > .bm11-play-cluster{max-width:100%;}
+  .bm7-hero-tools{width:100%;display:flex;flex-wrap:wrap;gap:6px;margin-left:0;}
+  div.bm7-root .bm7-pick-scopes .bm7-seg,div.bm7-root .bm7-pick-scopes .bm7-seg.is-scroll{display:flex !important;flex-wrap:wrap !important;overflow-x:visible !important;gap:4px !important;max-width:100% !important;}
+  div.bm7-root .bm7-pick-scopes .bm7-seg .bm7-seg-btn{padding:0 8px !important;font-size:12px !important;}
 }
 
 /* ====================== 洛琪希手记 · 巫师帽与羽毛笔手写批注卡 ====================== */
@@ -373,6 +387,8 @@ module.exports = String.raw`
   .bm7-pick-actions .bm7-btn{height:36px;}
 }
 @container bm7panel (max-width: 340px){
+  div.bm7-root .bm7-pick-scopes .bm7-seg,div.bm7-root .bm7-pick-scopes .bm7-seg.is-scroll{display:flex !important;flex-wrap:wrap !important;overflow-x:visible !important;gap:4px !important;max-width:100% !important;}
+  div.bm7-root .bm7-pick-scopes .bm7-seg .bm7-seg-btn{padding:0 8px !important;font-size:12px !important;}
   .bm7-pick-stage{grid-template-columns:84px minmax(0,1fr);gap:12px;}
   .bm7-pick-deck{width:76px;}
   .bm7-pick-title{font-size:15px;}
@@ -461,6 +477,7 @@ module.exports = String.raw`
 .bm7-live-count.has-live{color:var(--bm7-live);font-weight:650;}
 .bm7-live-count.has-live .bm7-live-pulse{background:var(--bm7-live);box-shadow:0 0 0 0 color-mix(in srgb,var(--bm7-live) 60%,transparent);}
 .bm7-root[data-bm7-motion="on"] .bm7-live-count.has-live .bm7-live-pulse,.bm7-root[data-bm7-motion="on"] .bm7-live-dot{animation:bm7-ping 1.8s ease-out infinite;}
+.bm7-root[data-bm7-motion-tier="lite"] .bm7-live-count.has-live .bm7-live-pulse,.bm7-root[data-bm7-motion-tier="lite"] .bm7-live-dot{animation:none !important;}
 .bm7-live-tools{display:inline-flex;gap:2px;flex-shrink:0;}
 .bm7-live-tools .bm7-btn.is-icon{width:28px;height:28px;}
 .bm7-live.is-refreshing .bm7-live-refresh .bm7-ico{animation:bm7-spin .8s linear infinite;}
@@ -542,7 +559,7 @@ module.exports = String.raw`
 .bm7-lists-notice.is-done .bm7-notice-icon{color:var(--bm7-ok);}
 .bm7-notice-text{display:flex;flex-direction:column;gap:2px;flex:1;min-width:0;font-size:12px;color:var(--bm7-ink-2);line-height:1.5;}
 .bm7-notice-text strong{font-size:13px;color:var(--bm7-ink);}
-.bm7-pl-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(262px,1fr));gap:12px;}
+.bm7-pl-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,262px),1fr));gap:12px;}
 .bm7-pl-card{position:relative;display:grid;grid-template-columns:auto minmax(0,1fr);gap:14px;align-items:center;padding:14px 40px 14px 14px;border-radius:14px;
   border:1px solid var(--bm7-line);background:var(--bm7-surface);cursor:pointer;transition:border-color .15s ease,box-shadow .2s ease,transform .2s ease;}
 .bm7-pl-card:hover{transform:translateY(-2px);box-shadow:var(--bm7-shadow-lift);}
@@ -575,7 +592,7 @@ module.exports = String.raw`
 .bm7-pl-move{display:flex;justify-content:space-between;}
 .bm7-pl-move .bm7-btn.is-icon{width:26px;height:24px;}
 @media (hover:hover){ .bm7-pl-move{opacity:0;transition:opacity .15s ease;} .bm7-pl-entry:hover .bm7-pl-move{opacity:1;} }
-.bm7-fl-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px;}
+.bm7-fl-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,280px),1fr));gap:12px;}
 .bm7-fl-card{display:flex;flex-direction:column;gap:12px;padding:14px;border-radius:14px;border:1px solid var(--bm7-line);background:var(--bm7-surface);min-width:0;}
 .bm7-fl-top{display:flex;justify-content:space-between;gap:12px;}
 .bm7-fl-titles{display:flex;flex-direction:column;gap:7px;min-width:0;}
@@ -647,6 +664,16 @@ module.exports = String.raw`
 .bm7-ins-row-fill{display:block;height:100%;border-radius:inherit;background:var(--bm7-accent);}
 .bm7-ins-row-val{display:inline-flex;align-items:center;gap:4px;font-size:12px;font-weight:700;color:var(--bm7-ink-2);font-variant-numeric:tabular-nums;white-space:nowrap;}
 .bm7-ins-tags{display:flex;flex-wrap:wrap;gap:7px;}
+@container bm7drawer (max-width: 440px){
+  .bm7-ins{padding:16px 14px calc(20px + env(safe-area-inset-bottom));}
+  .bm7-ins-kpis{grid-template-columns:minmax(0,1fr);}
+  .bm7-root .bm7-ins-row{grid-template-columns:minmax(68px,104px) minmax(0,1fr) auto;gap:7px;}
+}
+@container bm7stage (max-width: 440px){
+  .bm7-ins{padding:16px 14px calc(20px + env(safe-area-inset-bottom));}
+  .bm7-ins-kpis{grid-template-columns:minmax(0,1fr);}
+  .bm7-root .bm7-ins-row{grid-template-columns:minmax(68px,104px) minmax(0,1fr) auto;gap:7px;}
+}
 @media (max-width: 440px){
   .bm7-ins{padding:16px 14px calc(20px + env(safe-area-inset-bottom));}
   .bm7-ins-kpis{grid-template-columns:minmax(0,1fr);}

@@ -96,16 +96,83 @@ function createRoxyMiniPreviewEl(hatOn = false) {
 }
 
 /**
+ * 安全解包任意 `.bm8-roxy-panel-slot`：停掉追踪定时器，将内部真实面板还原回父容器原位，并彻底移除旧槽位（杜绝嵌套叠出双洛琪希头）
+ */
+function unwrapRoxyPanelSlot(slotOrPanel) {
+  if (!slotOrPanel) return null;
+  let slot = null;
+  if (slotOrPanel.classList && slotOrPanel.classList.contains("bm8-roxy-panel-slot")) {
+    slot = slotOrPanel;
+  } else if (
+    slotOrPanel.parentNode &&
+    slotOrPanel.parentNode.classList &&
+    slotOrPanel.parentNode.classList.contains("bm8-roxy-panel-slot")
+  ) {
+    slot = slotOrPanel.parentNode;
+  }
+  if (!slot) return slotOrPanel;
+  const ctrl = slot._bm8RoxyRig;
+  if (ctrl && typeof ctrl._stopOnly === "function") {
+    try {
+      ctrl._stopOnly();
+    } catch (_) {}
+  }
+  delete slot._bm8RoxyRig;
+  const parent = slot.parentNode;
+  let restoredPanel = null;
+  const children = Array.from(slot.children || []);
+  for (const ch of children) {
+    if (ch.classList && (ch.classList.contains("bm8-roxy-peek-back") || ch.classList.contains("bm8-roxy-peek-paws"))) {
+      continue;
+    }
+    restoredPanel = ch;
+    if (parent) {
+      parent.insertBefore(ch, slot);
+    }
+  }
+  if (slot.parentNode) slot.remove();
+  return restoredPanel;
+}
+
+/** 读取并清除编排器预置在面板（或其父容器）上的出生姿态提示，确保只生效一次 */
+function consumeRoxyEnterHint(panelEl) {
+  let hint = "";
+  const nodes = [panelEl, panelEl && panelEl.parentNode];
+  for (const n of nodes) {
+    if (n && n.dataset && n.dataset.bm8RxEnter) {
+      if (!hint) hint = n.dataset.bm8RxEnter;
+      delete n.dataset.bm8RxEnter;
+    }
+  }
+  return hint;
+}
+
+/**
  * 将洛琪希分层探头组件挂载到侧栏首张卡片外包槽位（物理双平面遮挡：后层探头躯干 + 前层扒边小手）
  * @param {HTMLElement} panelEl 侧栏顶置面板（如「关注直播间」或「看番动态」）
  * @param {Object} opts { hatOn, gazeOn, motionOn, onToggleHat(nextHat) }
  */
 function mountRoxyPanelRig(panelEl, opts = {}) {
   if (!panelEl || !panelEl.parentNode) return null;
+  // 防御重复嵌套：若误传入已有槽位或其内部已包裹面板，先安全解包还原真实面板
+  if (panelEl.classList && panelEl.classList.contains("bm8-roxy-panel-slot")) {
+    const inner = unwrapRoxyPanelSlot(panelEl);
+    if (!inner || !inner.parentNode) return null;
+    panelEl = inner;
+  } else if (
+    panelEl.parentNode &&
+    panelEl.parentNode.classList &&
+    panelEl.parentNode.classList.contains("bm8-roxy-panel-slot")
+  ) {
+    unwrapRoxyPanelSlot(panelEl.parentNode);
+    if (!panelEl.parentNode) return null;
+  }
 
   let hatOn = Boolean(opts.hatOn);
   let gazeOn = opts.gazeOn !== false;
   let motionOn = opts.motionOn !== false;
+  // 换乘编排：允许以「已沉到卡片后方」或「透明」姿态出生（由 opts.enterFrom 或编排器预置的 data-bm8-rx-enter 提示决定）
+  const enterFrom = opts.enterFrom || consumeRoxyEnterHint(panelEl);
 
   const slot = h("div.bm8-roxy-panel-slot", {
     attr: {
@@ -113,6 +180,9 @@ function mountRoxyPanelRig(panelEl, opts = {}) {
       "data-gaze": gazeOn && motionOn ? "on" : "off"
     }
   });
+  if (enterFrom === "sunk" || enterFrom === "faded" || enterFrom === "retreat") {
+    slot.setAttribute("data-rx-pose", enterFrom);
+  }
 
   panelEl.parentNode.insertBefore(slot, panelEl);
 
@@ -183,6 +253,11 @@ function mountRoxyPanelRig(panelEl, opts = {}) {
   let cx = 0;
   let cy = 0;
   let listening = false;
+  // 换乘姿态与目送视线
+  const poseTids = new Set();
+  let glanceTid = 0;
+  let glancing = false;
+  let lastPointer = null;
 
   const triggerBlink = (doubleBlink = false) => {
     if (!slot.isConnected) return;
@@ -233,14 +308,13 @@ function mountRoxyPanelRig(panelEl, opts = {}) {
     }
   };
 
-  const onPointerMove = (e) => {
-    if (!listening || !slot.isConnected) return;
+  const aimAt = (clientX, clientY) => {
     const rect = eyeFgImg.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
+    if (rect.width <= 0 || rect.height <= 0) return false;
     const ex = rect.left + rect.width * 0.5;
     const ey = rect.top + rect.height * 0.52;
-    const dx = e.clientX - ex;
-    const dy = e.clientY - ey;
+    const dx = clientX - ex;
+    const dy = clientY - ey;
     // 平滑双曲正切归一化：近处细腻灵敏，远处柔和饱和不翻白眼
     const nx = Math.tanh(dx / 260);
     const ny = Math.tanh(dy / 210);
@@ -249,6 +323,14 @@ function mountRoxyPanelRig(panelEl, opts = {}) {
     tx = nx * 5.2 * scale;
     ty = ny * 2.5 * scale;
     if (!rafId) rafId = requestAnimationFrame(stepGaze);
+    return true;
+  };
+
+  const onPointerMove = (e) => {
+    if (!listening || !slot.isConnected) return;
+    lastPointer = { x: e.clientX, y: e.clientY };
+    if (glancing) return;
+    aimAt(e.clientX, e.clientY);
   };
 
   const onWindowBlur = () => {
@@ -293,6 +375,9 @@ function mountRoxyPanelRig(panelEl, opts = {}) {
     blinkCloseTid = 0;
     if (popTid) clearTimeout(popTid);
     popTid = 0;
+    if (glanceTid) clearTimeout(glanceTid);
+    glanceTid = 0;
+    glancing = false;
     blinkImg.classList.remove("is-blinking");
     window.removeEventListener("pointermove", onPointerMove);
     window.removeEventListener("blur", onWindowBlur);
@@ -365,9 +450,162 @@ function mountRoxyPanelRig(panelEl, opts = {}) {
 
   syncTrackingState();
 
+  let destroyed = false;
+
+  /* ---------- 换乘姿态机：sunk（沉到卡片上沿后方）/ retreat（下沉并隐去）/ faded（仅透明）/ rising（升回中） ---------- */
+  const pendingPoseResolves = [];
+  const clearPoseTimers = () => {
+    poseTids.forEach((t) => clearTimeout(t));
+    poseTids.clear();
+    while (pendingPoseResolves.length) {
+      const fn = pendingPoseResolves.shift();
+      try {
+        fn();
+      } catch (_) {}
+    }
+  };
+  const poseTimer = (fn, ms) => {
+    const t = setTimeout(() => {
+      poseTids.delete(t);
+      if (!destroyed) fn();
+    }, Math.max(0, ms));
+    poseTids.add(t);
+    return t;
+  };
+  const rigTier = () => {
+    if (prefersReducedMotion()) return "off";
+    const rootEl = slot.closest(".bm7-root");
+    if (rootEl && typeof motionTier === "function") return motionTier(rootEl);
+    return motionOn ? "full" : "off";
+  };
+  const isPeekVisible = () => {
+    if (!slot.isConnected) return false;
+    try {
+      return getComputedStyle(backWrap).display !== "none";
+    } catch (_) {
+      return false;
+    }
+  };
+  const getPose = () => slot.getAttribute("data-rx-pose") || "";
+  const setPose = (pose, ms = 0, pawMs) =>
+    new Promise((resolve) => {
+      if (destroyed) {
+        resolve();
+        return;
+      }
+      clearPoseTimers();
+      pendingPoseResolves.push(resolve);
+      const tier = rigTier();
+      let target = pose;
+      if (tier === "lite" && (pose === "sunk" || pose === "retreat")) target = "faded";
+      const cap = tier === "lite" ? 120 : ms;
+      const dur = tier === "off" || !isPeekVisible() ? 0 : Math.max(0, Math.min(ms, cap));
+      slot.style.setProperty("--rx-pose-ms", `${dur}ms`);
+      slot.style.setProperty("--rx-paw-ms", `${Math.round(pawMs != null ? Math.min(pawMs, dur) : dur * 0.6)}ms`);
+      if (dur > 0) void slot.offsetWidth;
+      if (target) {
+        slot.setAttribute("data-rx-pose", target);
+      } else if (getPose()) {
+        slot.setAttribute("data-rx-pose", "rising");
+      }
+      poseTimer(() => {
+        if (!target) slot.removeAttribute("data-rx-pose");
+        slot.style.removeProperty("--rx-pose-ms");
+        slot.style.removeProperty("--rx-paw-ms");
+        const idx = pendingPoseResolves.indexOf(resolve);
+        if (idx >= 0) pendingPoseResolves.splice(idx, 1);
+        resolve();
+      }, dur + 24);
+    });
+
+  const playReaction = (kind) => {
+    if (destroyed) return Promise.resolve();
+    const tier = rigTier();
+    if (kind === "duck") {
+      if (tier === "full" && isPeekVisible()) triggerBlink(false);
+      return setPose("sunk", 180, 100);
+    }
+    if (kind === "retreat") {
+      return setPose("retreat", 260, 110);
+    }
+    if (kind === "peek-settle") {
+      const wasHidden = Boolean(getPose());
+      return setPose("", 280).then(() => {
+        if (destroyed || !wasHidden || rigTier() !== "full" || !isPeekVisible()) return;
+        pawsWrap.classList.remove("is-paw-tap");
+        void pawsWrap.offsetWidth;
+        pawsWrap.classList.add("is-paw-tap");
+        triggerBlink(false);
+        setTimeout(() => pawsWrap.classList.remove("is-paw-tap"), 340);
+      });
+    }
+    return Promise.resolve();
+  };
+
+  const stopOnly = () => {
+    if (destroyed) return;
+    destroyed = true;
+    clearInterval(cleanupCheckTid);
+    clearPoseTimers();
+    stopTracking();
+  };
+
   const handle = {
     el: slot,
+    panelEl,
+    _stopOnly: stopOnly,
+    isPeekVisible,
+    getPose,
+    /** 沉到卡片上沿后方（被卡片实体与底边裁切双重遮挡），返回 Promise */
+    sink(ms = 180) {
+      return setPose("sunk", ms, Math.min(110, ms));
+    },
+    /** 从卡片后方升回正常探头姿态，返回 Promise */
+    rise(ms = 280) {
+      return setPose("", ms);
+    },
+    /** 立即复位为正常姿态（打断清理用，零过渡） */
+    resetPose() {
+      return setPose("", 0);
+    },
+    /** duck：眨眼缩脖躲到卡片后方、小手先抬起；peek-settle：从卡片后冒出并拍手眨眼；retreat：下沉并淡出退隐 */
+    playReaction,
+    /** 不拆槽、不重建贴图：把槽位内的面板直接换成 nextPanelEl，返回旧面板（若旧面板已被移出槽位则只插入新面板） */
+    swapPanelInSlot(nextPanelEl) {
+      if (destroyed || !nextPanelEl || nextPanelEl === panelEl) return null;
+      const old = panelEl;
+      if (old && old.parentNode === slot) {
+        slot.replaceChild(nextPanelEl, old);
+      } else {
+        slot.insertBefore(nextPanelEl, pawsWrap);
+      }
+      panelEl = nextPanelEl;
+      handle.panelEl = nextPanelEl;
+      return old || null;
+    },
+    /** 温和转头目送目标矩形 ms 毫秒后，回到跟随光标（仅丰富档且视线追踪开启时生效） */
+    glanceAt(rect, ms = 620) {
+      if (destroyed || !listening || !rect) return;
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + Math.min(rect.height / 2, 140);
+      if (!aimAt(cx, cy)) return;
+      glancing = true;
+      if (glanceTid) clearTimeout(glanceTid);
+      glanceTid = setTimeout(() => {
+        glanceTid = 0;
+        glancing = false;
+        if (!listening || !slot.isConnected) return;
+        if (lastPointer) {
+          aimAt(lastPointer.x, lastPointer.y);
+        } else {
+          tx = 0;
+          ty = 0;
+          if (!rafId) rafId = requestAnimationFrame(stepGaze);
+        }
+      }, Math.max(200, ms));
+    },
     update(nextOpts = {}) {
+      if (destroyed) return;
       if (typeof nextOpts.hatOn === "boolean" && nextOpts.hatOn !== hatOn) {
         hatOn = nextOpts.hatOn;
         slot.setAttribute("data-hat", hatOn ? "on" : "off");
@@ -379,8 +617,8 @@ function mountRoxyPanelRig(panelEl, opts = {}) {
       syncTrackingState();
     },
     destroy() {
-      clearInterval(cleanupCheckTid);
-      stopTracking();
+      stopOnly();
+      unwrapRoxyPanelSlot(slot);
     }
   };
   slot._bm8RoxyRig = handle;
@@ -587,8 +825,57 @@ const ROXY_LIVE_RIG_CSS = String.raw`
   display: block;
   z-index: 1;
 }
+/* 轻巧档：同时停掉探头躯干自身的 bm8-rx-float 漂浮与画布动画（旧选择器只命中了内层画布） */
+.bm7-root[data-bm7-motion-tier="lite"] .bm8-roxy-peek-back,
 .bm7-root[data-bm7-motion-tier="lite"] .bm8-roxy-peek-back .bm8-rx-canvas {
   animation: none !important;
+}
+
+/* ================= 换乘姿态：沉到卡片上沿后方 / 退隐 / 透明 / 升回 ================= */
+.bm8-roxy-peek-back {
+  transition:
+    transform var(--rx-pose-ms, 0ms) cubic-bezier(.4, 0, .2, 1),
+    clip-path var(--rx-pose-ms, 0ms) cubic-bezier(.4, 0, .2, 1),
+    opacity var(--rx-pose-ms, 0ms) ease;
+}
+.bm8-roxy-peek-paws {
+  transition:
+    transform var(--rx-paw-ms, 0ms) cubic-bezier(.3, .7, .2, 1),
+    opacity var(--rx-paw-ms, 0ms) ease;
+}
+.bm8-roxy-panel-slot[data-rx-pose] .bm8-roxy-peek-back {
+  animation: none !important;
+}
+/* 下沉时裁切底线与位移同步下移，裁切线始终停在卡片上沿：视觉上就是“躲到卡片后面”，卡片较矮时也不会从下方露出 */
+.bm8-roxy-panel-slot[data-rx-pose="sunk"] .bm8-roxy-peek-back,
+.bm8-roxy-panel-slot[data-rx-pose="retreat"] .bm8-roxy-peek-back {
+  transform: translate3d(0, 118%, 0);
+  clip-path: inset(-32px -36px calc(10.5px + 118%) -36px);
+}
+.bm8-roxy-panel-slot[data-rx-pose="retreat"] .bm8-roxy-peek-back {
+  opacity: 0;
+}
+.bm8-roxy-panel-slot[data-rx-pose="sunk"] .bm8-roxy-peek-paws,
+.bm8-roxy-panel-slot[data-rx-pose="retreat"] .bm8-roxy-peek-paws {
+  transform: translateY(-7px);
+  opacity: 0;
+}
+.bm8-roxy-panel-slot[data-rx-pose="faded"] .bm8-roxy-peek-back,
+.bm8-roxy-panel-slot[data-rx-pose="faded"] .bm8-roxy-peek-paws {
+  opacity: 0;
+}
+.bm8-roxy-panel-slot[data-rx-pose="rising"] .bm8-roxy-peek-back {
+  transform: translate3d(0, 0, 0);
+}
+.bm8-roxy-panel-slot[data-rx-pose="rising"] .bm8-roxy-peek-paws {
+  transition-delay: calc(var(--rx-pose-ms, 0ms) * .45);
+}
+.bm8-roxy-panel-slot[data-rx-pose] .bm8-rx-hitbox {
+  pointer-events: none !important;
+}
+.bm7-root[data-bm7-motion-tier="off"] .bm8-roxy-peek-back,
+.bm7-root[data-bm7-motion-tier="off"] .bm8-roxy-peek-paws {
+  transition: none !important;
 }
 
 /* 中窄屏侧栏下移时自动收起探头小人，避免与右下角常驻像素洛琪希同侧拥挤 */
@@ -608,6 +895,7 @@ module.exports = {
   ROXY_RIG_META,
   ROXY_RIG_ASSETS,
   mountRoxyPanelRig,
+  unwrapRoxyPanelSlot,
   createRoxyMiniPreviewEl,
   ROXY_LIVE_RIG_CSS
 };

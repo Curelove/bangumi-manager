@@ -628,9 +628,11 @@ function ensurePopoverPortal(sourceRoot) {
   const theme = (sourceRoot && sourceRoot.getAttribute("data-bm7-theme")) || "follow";
   const motion = (sourceRoot && sourceRoot.getAttribute("data-bm7-motion")) || "on";
   const tier = (sourceRoot && sourceRoot.getAttribute("data-bm7-motion-tier")) || (motion === "off" ? "off" : "full");
+  const celFx = (sourceRoot && sourceRoot.getAttribute("data-bm8-cel-fx")) || "prism";
   portal.setAttribute("data-bm7-theme", theme);
   portal.setAttribute("data-bm7-motion", motion);
   portal.setAttribute("data-bm7-motion-tier", tier);
+  portal.setAttribute("data-bm8-cel-fx", celFx);
   if (sourceRoot && sourceRoot.style) {
     const amb = sourceRoot.style.getPropertyValue("--bm7-ambient");
     if (amb) portal.style.setProperty("--bm7-ambient", amb);
@@ -649,11 +651,19 @@ function popover(anchor, buildContent, opts = {}) {
   const pop = h("div.bm7-pop", { cls: opts.cls || "", attr: { role: "dialog" } });
   const inner = h("div.bm7-pop-inner");
   pop.appendChild(inner);
+  let closed = false;
   const close = () => {
-    pop.classList.add("is-leaving");
+    if (closed) return;
+    closed = true;
     document.removeEventListener("pointerdown", onDown, true);
     document.removeEventListener("keydown", onKey, true);
-    setTimeout(() => pop.remove(), 140);
+    const tier = motionTier(portal);
+    if (tier === "off") {
+      pop.remove();
+    } else {
+      pop.classList.add("is-leaving");
+      setTimeout(() => pop.remove(), tier === "lite" ? 110 : 140);
+    }
     opts.onClose && opts.onClose();
   };
   pop._bm7Close = close;
@@ -662,8 +672,7 @@ function popover(anchor, buildContent, opts = {}) {
 
   const vw = Math.max(280, window.innerWidth || document.documentElement.clientWidth || 390);
   const vh = Math.max(320, window.innerHeight || document.documentElement.clientHeight || 844);
-  const hostWidth = sourceRoot ? sourceRoot.getBoundingClientRect().width : vw;
-  const narrow = vw < 560 || hostWidth < 520 || isMobileEnv();
+  const narrow = vw < 560 || isMobileEnv();
   if (narrow) {
     pop.classList.add("is-sheet");
     const sheetBar = h("div.bm7-sheet-bar", [
@@ -695,11 +704,13 @@ function popover(anchor, buildContent, opts = {}) {
     const popRect = pop.getBoundingClientRect();
     const estH = Math.min(popRect.height || 260, vh - 24);
     const spaceBelow = vh - r.bottom - 10;
-    const top =
-      spaceBelow >= Math.min(estH, 220) || r.top < estH
-        ? clamp(r.bottom + 6, 8, Math.max(8, vh - estH - 8))
-        : Math.max(8, r.top - estH - 6);
+    const opensBelow = spaceBelow >= Math.min(estH, 220) || r.top < estH;
+    const top = opensBelow
+      ? clamp(r.bottom + 6, 8, Math.max(8, vh - estH - 8))
+      : Math.max(8, r.top - estH - 6);
     pop.style.top = `${top}px`;
+    const ox = clamp(r.left + r.width * 0.5 - left, 16, Math.max(16, pw - 16));
+    pop.style.transformOrigin = `${ox.toFixed(1)}px ${opensBelow ? "0%" : "100%"}`;
   }
   const onDown = (e) => {
     if (!pop.contains(e.target) && e.target !== anchor && !(anchor && anchor.contains(e.target))) close();

@@ -98,7 +98,13 @@ function ensureGameCapsuleSettings(plugin) {
       : {};
   // v2 默认启用迁移：平时未运行游戏时不挂载桌面窗口；旧存档首次升级自动开启，之后完全尊重用户手动开关
   const migratedEnabled = raw.autoEnabledV2 ? Boolean(raw.enabled) : true;
-  const norm = {
+  const target =
+    plugin.settings.gameCapsule &&
+    typeof plugin.settings.gameCapsule === "object" &&
+    !Array.isArray(plugin.settings.gameCapsule)
+      ? plugin.settings.gameCapsule
+      : (plugin.settings.gameCapsule = {});
+  Object.assign(target, {
     enabled: migratedEnabled,
     autoEnabledV2: true,
     autoDetectExternalProcess: raw.autoDetectExternalProcess !== false,
@@ -112,9 +118,8 @@ function ensureGameCapsuleSettings(plugin) {
     taskbarPolicy:
       raw.taskbarPolicy === "auto_hide" || raw.taskbarPolicy === "keep_system" ? raw.taskbarPolicy : "ask",
     taskbarTempApplied: Boolean(raw.taskbarTempApplied)
-  };
-  plugin.settings.gameCapsule = norm;
-  return norm;
+  });
+  return target;
 }
 
 function getElectronRemote() {
@@ -1021,8 +1026,49 @@ function findGameForCapsule(plugin, preferredGameId = null) {
 }
 
 function buildAnimeCapsuleDto(plugin, rt) {
+  let companionCfg = {
+    clipFormat: "webp",
+    clipDurationSec: 3.5,
+    clipWidth: 640,
+    clipFps: 15,
+    shortcutCaptureFrame: "Alt+S",
+    shortcutCaptureClip: "Alt+G",
+    shortcutSubmitNote: "Enter",
+    autoBlurAfterSubmit: true
+  };
+  try {
+    const companion = require("./media-companion-core.js");
+    if (companion && typeof companion.ensureAnimeCompanionSettings === "function") {
+      const c = companion.ensureAnimeCompanionSettings(plugin);
+      companionCfg = {
+        clipFormat: c.clipFormat || "webp",
+        clipDurationSec: Number(c.clipDurationSec) || 3.5,
+        clipWidth: Number(c.clipWidth) || 640,
+        clipFps: Number(c.clipFps) || 15,
+        shortcutCaptureFrame: c.shortcutCaptureFrame || "Alt+S",
+        shortcutCaptureClip: c.shortcutCaptureClip || "Alt+G",
+        shortcutSubmitNote: c.shortcutSubmitNote || "Enter",
+        autoBlurAfterSubmit: c.autoBlurAfterSubmit !== false
+      };
+    }
+  } catch (_) {}
+
   const act = rt.activeAnime;
   if (!act || !act.item) {
+    const previewReviews = Array.isArray(rt.previewAnimeReviews) && rt.previewAnimeReviews.length > 0
+      ? rt.previewAnimeReviews
+      : [
+          {
+            id: "sample-rev-1",
+            scopeCode: "EP03",
+            scopeDisplay: "第03话",
+            timestamp: "08:45",
+            typeLabel: "吐槽",
+            text: "这段推轨配弦乐太克制了，情绪刚好顶上来。",
+            coverPath: "",
+            coverFileUrl: ""
+          }
+        ];
     return {
       animeKey: "__preview_anime__",
       title: "示例作品 · 看番侧边手札预览",
@@ -1048,17 +1094,12 @@ function buildAnimeCapsuleDto(plugin, rt) {
         { startSec: 866, endSec: 869, timestamp: "14:26", speaker: "", text: "走吧，去下一个城镇看看。", role: "next" }
       ],
       captureHint: String(rt.animeCaptureHint || ""),
-      reviews: [
-        {
-          id: "sample-rev-1",
-          scopeCode: "EP03",
-          scopeDisplay: "第03话",
-          timestamp: "08:45",
-          typeLabel: "吐槽",
-          text: "这段推轨配弦乐太克制了，情绪刚好顶上来。",
-          coverFileUrl: ""
-        }
-      ]
+      frameBusy: Boolean(rt.animeFrameBusy),
+      clipBusy: Boolean(rt.animeClipBusy),
+      lastSubmitSeq: Number(rt.animeLastSubmitSeq) || 0,
+      lastSubmitSummary: String(rt.animeLastSubmitSummary || ""),
+      prefs: companionCfg,
+      reviews: previewReviews
     };
   }
 
@@ -1101,6 +1142,7 @@ function buildAnimeCapsuleDto(plugin, rt) {
         timestamp: norm.timestamp || "",
         typeLabel: norm.typeLabel || "吐槽",
         text: norm.text || (norm.isPlaceholder ? "（待补完时间点手札）" : ""),
+        coverPath: covPath,
         coverFileUrl: covPath ? resolveCapsuleCoverFileUrl(plugin, covPath) : ""
       };
     });
@@ -1126,6 +1168,11 @@ function buildAnimeCapsuleDto(plugin, rt) {
     stagedImages: resolvedStaged,
     subtitles: Array.isArray(act.subtitles) ? act.subtitles.slice(0, 3) : [],
     captureHint: String(rt.animeCaptureHint || ""),
+    frameBusy: Boolean(rt.animeFrameBusy),
+    clipBusy: Boolean(rt.animeClipBusy),
+    lastSubmitSeq: Number(rt.animeLastSubmitSeq) || 0,
+    lastSubmitSummary: String(rt.animeLastSubmitSummary || ""),
+    prefs: companionCfg,
     reviews: mappedReviews
   };
 }
@@ -2464,11 +2511,25 @@ const CAPSULE_WINDOW_HTML = String.raw`<!DOCTYPE html>
     background: var(--cap-bg);
     flex-shrink: 0;
   }
-  .anime-img-chip img {
+  .anime-img-chip img,
+  .anime-img-chip video {
     width: 100%;
     height: 100%;
     object-fit: cover;
     display: block;
+  }
+  .anime-img-badge {
+    position: absolute;
+    left: 3px;
+    bottom: 3px;
+    padding: 1px 4px;
+    border-radius: 4px;
+    background: rgba(15, 18, 25, 0.78);
+    color: #fff;
+    font-size: 9.5px;
+    font-weight: 700;
+    letter-spacing: .02em;
+    pointer-events: none;
   }
   .anime-img-del {
     position: absolute;
@@ -2485,30 +2546,206 @@ const CAPSULE_WINDOW_HTML = String.raw`<!DOCTYPE html>
   .anime-cap-hint {
     font-size: 12px;
     color: var(--cap-ink-2);
-    padding: 4px 7px;
+    padding: 4px 8px;
     border-radius: 7px;
     background: var(--cap-accent-soft);
+    line-height: 1.45;
+  }
+  .composer.is-anime { flex-shrink: 0; }
+  .anime-sub-strip { flex-shrink: 0; }
+  .composer.is-anime .composer-foot {
+    align-items: flex-end;
+    gap: 8px;
+  }
+  .composer.is-anime .primary-btn {
+    flex: 0 0 auto;
+    white-space: nowrap;
+    height: 30px;
+    padding: 0 11px;
+    gap: 5px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
   }
   .anime-comp-tools {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
     flex-wrap: wrap;
+    flex: 1 1 0;
+    min-width: 0;
   }
   .anime-tool-btn {
-    height: 27px;
-    padding: 0 9px;
+    height: 28px;
+    padding: 0 8px;
     border-radius: 7px;
     border: 1px solid var(--cap-line);
     background: var(--cap-bg);
     color: var(--cap-ink-2);
     font-size: 12px;
     font-weight: 600;
-    gap: 5px;
+    gap: 4px;
+    white-space: nowrap;
+    flex-shrink: 0;
+    transition: border-color .15s ease, color .15s ease, background .15s ease, transform .14s ease;
   }
-  .anime-tool-btn:hover {
+  .anime-tool-btn:hover:not(:disabled) {
     border-color: var(--cap-accent);
     color: var(--cap-accent);
+  }
+  .anime-tool-btn:active:not(:disabled) { transform: scale(.96); }
+  .anime-tool-btn:disabled { opacity: .62; cursor: wait; }
+  .anime-tool-btn.is-busy {
+    border-color: var(--cap-accent);
+    color: var(--cap-accent);
+    background: var(--cap-accent-soft);
+  }
+  .anime-kbd {
+    display: inline-flex;
+    align-items: center;
+    padding: 0 4px;
+    height: 16px;
+    border-radius: 4px;
+    border: 1px solid color-mix(in srgb, var(--cap-line) 90%, transparent);
+    background: color-mix(in srgb, var(--cap-bg-2) 85%, transparent);
+    color: var(--cap-ink-3);
+    font-size: 10px;
+    font-weight: 650;
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    line-height: 1;
+  }
+  .primary-btn .anime-kbd {
+    border-color: rgba(255,255,255,.35);
+    background: rgba(255,255,255,.16);
+    color: rgba(255,255,255,.92);
+    margin-left: 4px;
+  }
+  .anime-kbd-rail {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 3px 2px 0;
+    font-size: 11px;
+    color: var(--cap-ink-3);
+    flex-wrap: wrap;
+  }
+  .anime-kbd-rail strong {
+    color: var(--cap-ink-2);
+    font-weight: 650;
+  }
+
+  /* ── 高确认感提交动效（遵循主题风格与动效档位，<= 0.9s 无阻塞） ── */
+  .anime-submit-confirm {
+    display: none;
+    flex: 0 0 auto;
+    flex-shrink: 0;
+    min-height: 36px;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 11px;
+    border-radius: 10px;
+    border: 1px solid color-mix(in srgb, var(--cap-accent) 48%, var(--cap-line));
+    background: color-mix(in srgb, var(--cap-accent) 13%, var(--cap-bg));
+    color: var(--cap-ink);
+    font-size: 12px;
+    overflow: hidden;
+    position: relative;
+  }
+  .anime-submit-confirm.is-visible { display: flex; }
+  .anime-submit-confirm-main {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-weight: 700;
+    color: var(--cap-accent);
+    min-width: 0;
+  }
+  .anime-submit-seal {
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: var(--cap-accent);
+    color: #fff;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .anime-submit-hint {
+    font-size: 11.5px;
+    color: var(--cap-ink-2);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .anime-submit-confirm::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(105deg, transparent 22%, color-mix(in srgb, var(--cap-accent) 28%, #fff) 48%, transparent 74%);
+    transform: translateX(-115%);
+    pointer-events: none;
+  }
+  @keyframes cap-confirm-pop {
+    0% { opacity: 0; transform: translateY(6px) scale(.96); }
+    52% { opacity: 1; transform: translateY(-1px) scale(1.015); }
+    100% { opacity: 1; transform: none; }
+  }
+  @keyframes cap-seal-stamp {
+    0% { transform: scale(1.65) rotate(-18deg); opacity: .2; }
+    55% { transform: scale(.9) rotate(5deg); opacity: 1; }
+    100% { transform: scale(1) rotate(0); opacity: 1; }
+  }
+  @keyframes cap-confirm-sweep {
+    0% { transform: translateX(-115%); }
+    100% { transform: translateX(125%); }
+  }
+  @keyframes cap-composer-ack {
+    0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--cap-accent) 0%, transparent); border-color: var(--cap-accent); }
+    35% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--cap-accent) 26%, transparent); border-color: var(--cap-accent); }
+    100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--cap-accent) 0%, transparent); }
+  }
+  @keyframes cap-card-arrive {
+    0% { opacity: 0; transform: translateY(-10px) scale(.97); border-color: var(--cap-accent); }
+    65% { opacity: 1; transform: translateY(1px) scale(1.005); border-color: color-mix(in srgb, var(--cap-accent) 52%, var(--cap-line)); }
+    100% { opacity: 1; transform: none; }
+  }
+  body[data-motion-tier="full"] .anime-submit-confirm.is-burst {
+    animation: cap-confirm-pop .42s cubic-bezier(.22, 1, .36, 1) both;
+  }
+  body[data-motion-tier="full"] .anime-submit-confirm.is-burst .anime-submit-seal {
+    animation: cap-seal-stamp .46s cubic-bezier(.18, .9, .32, 1.25) both;
+  }
+  body[data-motion-tier="full"] .anime-submit-confirm.is-burst::after {
+    animation: cap-confirm-sweep .68s cubic-bezier(.22, 1, .36, 1) .06s both;
+  }
+  body[data-motion-tier="full"] .composer.is-anime.is-just-submitted {
+    animation: cap-composer-ack .62s cubic-bezier(.22, 1, .36, 1) both;
+  }
+  body[data-motion-tier="full"] .item-card.is-fresh-arrival {
+    animation: cap-card-arrive .48s cubic-bezier(.22, 1, .36, 1) both;
+  }
+  body[data-motion-tier="lite"] .anime-submit-confirm.is-burst {
+    animation: cap-confirm-pop .22s ease-out both;
+  }
+  body[data-motion-tier="lite"] .item-card.is-fresh-arrival {
+    animation: cap-card-arrive .22s ease-out both;
+  }
+  body[data-motion-tier="off"] .anime-submit-confirm.is-burst,
+  body[data-motion-tier="off"] .anime-submit-confirm.is-burst .anime-submit-seal,
+  body[data-motion-tier="off"] .anime-submit-confirm.is-burst::after,
+  body[data-motion-tier="off"] .composer.is-anime.is-just-submitted,
+  body[data-motion-tier="off"] .item-card.is-fresh-arrival {
+    animation: none !important;
+  }
+  body[data-theme="roxy"] .anime-submit-seal {
+    border-radius: 6px;
+    box-shadow: 0 2px 8px color-mix(in srgb, var(--cap-accent) 42%, transparent);
+  }
+  body[data-theme="cinema"] .anime-submit-confirm {
+    border-style: solid;
+    background: color-mix(in srgb, var(--cap-accent) 16%, var(--cap-bg-2));
   }
   .anime-rev-ts {
     display: inline-flex;
@@ -2526,12 +2763,13 @@ const CAPSULE_WINDOW_HTML = String.raw`<!DOCTYPE html>
   .anime-rev-ts:hover { filter: brightness(1.06); }
   .anime-rev-thumb {
     width: 100%;
-    max-height: 120px;
+    max-height: 128px;
     object-fit: cover;
     border-radius: 7px;
     border: 1px solid var(--cap-line);
     margin-top: 4px;
     display: block;
+    background: #000;
   }
 
   svg.ico {
@@ -2902,6 +3140,14 @@ const CAPSULE_WINDOW_HTML = String.raw`<!DOCTYPE html>
       }
       requestKeyboardFocus(true);
       setTimeout(() => { try { target.focus(); } catch (_) {} }, 35);
+    } else if (state && state.mode === "anime" && document.body.classList.contains("is-expanded")) {
+      // 看番展开态：点击卡片空白/确认条仅退掉输入框光标，保持窗口键盘监听以便按空格立即续播并收起
+      if (!ev.target.closest(".composer, .anime-meta-strip, .anime-sub-strip, .taskbar-ask-banner")) {
+        const ae = document.activeElement;
+        if (isEditableElement(ae)) {
+          try { ae.blur(); } catch (_) {}
+        }
+      }
     } else if (focusOwned && !ev.target.closest(".composer, .quick-row, .meta-strip, .anime-meta-strip, .anime-sub-strip, .taskbar-ask-banner")) {
       requestKeyboardFocus(false);
     }
@@ -2914,10 +3160,140 @@ const CAPSULE_WINDOW_HTML = String.raw`<!DOCTYPE html>
     }
   });
 
+  function isEditableElement(el) {
+    if (!el) return false;
+    const tag = String(el.tagName || "").toUpperCase();
+    return tag === "TEXTAREA" || tag === "INPUT" || tag === "SELECT" || Boolean(el.isContentEditable);
+  }
+
+  function matchesShortcutSpec(ev, specStr) {
+    const clean = String(specStr || "").trim();
+    if (!clean || ev.isComposing) return false;
+    const parts = clean.split("+").map((p) => p.trim()).filter(Boolean);
+    if (!parts.length) return false;
+    let needCtrl = false, needAlt = false, needShift = false, needMeta = false;
+    let mainKey = "";
+    for (const p of parts) {
+      const lo = p.toLowerCase();
+      if (lo === "ctrl" || lo === "control") needCtrl = true;
+      else if (lo === "alt" || lo === "option") needAlt = true;
+      else if (lo === "shift") needShift = true;
+      else if (lo === "meta" || lo === "cmd" || lo === "win") needMeta = true;
+      else mainKey = lo;
+    }
+    if (!mainKey) return false;
+    if (Boolean(ev.ctrlKey) !== needCtrl) return false;
+    if (Boolean(ev.altKey) !== needAlt) return false;
+    if (Boolean(ev.shiftKey) !== needShift) return false;
+    if (Boolean(ev.metaKey) !== needMeta) return false;
+    const k = String(ev.key || "").toLowerCase();
+    const c = String(ev.code || "").toLowerCase();
+    if (mainKey === "enter") return k === "enter";
+    if (mainKey === "space") return k === " " || c === "space";
+    if (/^f\d{1,2}$/.test(mainKey)) return k === mainKey;
+    if (mainKey.length === 1) {
+      return k === mainKey || c === ("key" + mainKey) || c === ("digit" + mainKey);
+    }
+    return k === mainKey;
+  }
+
+  function triggerAnimeFrameCaptureClient() {
+    if (!state || state.mode !== "anime" || !state.anime || state.anime.frameBusy) return;
+    send("anime-capture-frame", { timecode: inpAnimeTime.value.trim() });
+  }
+
+  function triggerAnimeClipCaptureClient() {
+    if (!state || state.mode !== "anime" || !state.anime || state.anime.clipBusy) return;
+    send("anime-capture-clip", { timecode: inpAnimeTime.value.trim() });
+  }
+
+  function triggerAnimeSubmitClient() {
+    const ta = document.getElementById("animeDraftInput");
+    const subBtn = document.getElementById("btnAnimeSubmit");
+    const txt = ta ? ta.value.trim() : "";
+    const hasImgs = Boolean(state && state.anime && state.anime.stagedImages && state.anime.stagedImages.length);
+    if (!txt && !hasImgs) return false;
+    const tc = normalizeTimecodeClient(inpAnimeTime.value);
+    if (ta) ta.value = "";
+    if (subBtn) subBtn.disabled = true;
+    const prefs = (state && state.anime && state.anime.prefs) || {};
+    if (prefs.autoBlurAfterSubmit !== false && ta && document.activeElement === ta) {
+      ta.blur();
+    }
+    send("anime-add-review", { text: txt, timecode: tc });
+    return true;
+  }
+
+  let lastCelebratedSubmitSeq = 0;
+  let confirmClearTimer = null;
+
   document.addEventListener("keydown", (ev) => {
-    if (ev.key === "Escape" && document.body.classList.contains("is-expanded")) {
+    if (!document.body.classList.contains("is-expanded")) return;
+    if (ev.isComposing) return;
+
+    if (ev.key === "Escape") {
+      ev.preventDefault();
       requestKeyboardFocus(false);
       send("set-expanded", { expanded: false });
+      return;
+    }
+
+    if (!state || state.mode !== "anime" || !state.anime) return;
+    const prefs = state.anime.prefs || {};
+    const inField = isEditableElement(document.activeElement);
+
+    // 1. 截静帧快捷键（默认 Alt+S，输入框内外均生效，不丢光标）
+    if (matchesShortcutSpec(ev, prefs.shortcutCaptureFrame || "Alt+S")) {
+      ev.preventDefault();
+      triggerAnimeFrameCaptureClient();
+      return;
+    }
+
+    // 2. 截动态片段快捷键（默认 Alt+G，输入框内外均生效，单键一步完成）
+    if (matchesShortcutSpec(ev, prefs.shortcutCaptureClip || "Alt+G")) {
+      ev.preventDefault();
+      triggerAnimeClipCaptureClient();
+      return;
+    }
+
+    // 3. 记录手札快捷键：防止按钮抢焦导致回车误触发截取，且支持输入框外回车直发
+    const submitSpec = prefs.shortcutSubmitNote || "Enter";
+    if (
+      (submitSpec === "Ctrl+Enter" && matchesShortcutSpec(ev, "Ctrl+Enter")) ||
+      (submitSpec === "Enter" && ev.key === "Enter" && !ev.shiftKey && !ev.altKey && !ev.ctrlKey && !ev.metaKey)
+    ) {
+      if (document.activeElement === inpAnimeTime) return;
+      const activeEl = document.activeElement;
+      const isDraft = activeEl && activeEl.id === "animeDraftInput";
+      if (isDraft || !inField) {
+        const hasDraftOrMedia = Boolean(
+          (document.getElementById("animeDraftInput")?.value || "").trim() ||
+          (state.anime.stagedImages && state.anime.stagedImages.length > 0)
+        );
+        if (hasDraftOrMedia) {
+          ev.preventDefault();
+          triggerAnimeSubmitClient();
+          return;
+        }
+      }
+    }
+
+    // 4. 非输入态按空格：立即恢复视频播放并收起手札为侧边胶囊
+    if (!inField && (ev.code === "Space" || ev.key === " ") && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {
+      ev.preventDefault();
+      requestKeyboardFocus(false);
+      send("anime-space-resume-collapse");
+      return;
+    }
+
+    // 5. 非输入态按 i 快速重新聚焦回手札输入框，方便连续记第二条
+    if (!inField && (ev.key === "i" || ev.key === "I") && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {
+      const ta = document.getElementById("animeDraftInput");
+      if (ta) {
+        ev.preventDefault();
+        requestKeyboardFocus(true);
+        ta.focus();
+      }
     }
   });
 
@@ -3324,6 +3700,10 @@ const CAPSULE_WINDOW_HTML = String.raw`<!DOCTYPE html>
     });
   }
 
+  function isVideoClipPathClient(raw) {
+    return /\.(?:mp4|webm|mov|m4v)(?:[?#].*)?$/i.test(String(raw || "").trim());
+  }
+
   function paintAnimeStagedImages(hostEl, anime) {
     const imgs = Array.isArray(anime.stagedImages) ? anime.stagedImages : [];
     if (!imgs.length) {
@@ -3336,21 +3716,41 @@ const CAPSULE_WINDOW_HTML = String.raw`<!DOCTYPE html>
     imgs.forEach((im, idx) => {
       const chip = document.createElement("div");
       chip.className = "anime-img-chip";
-      const imgEl = document.createElement("img");
-      imgEl.src = im.fileUrl || im.resourceUrl || "";
-      imgEl.alt = "手札截图";
+      const src = im.fileUrl || im.resourceUrl || "";
+      const isVid = isVideoClipPathClient(im.path || src);
+      if (isVid) {
+        const vidEl = document.createElement("video");
+        vidEl.src = src;
+        vidEl.autoplay = true;
+        vidEl.loop = true;
+        vidEl.muted = true;
+        vidEl.playsInline = true;
+        chip.appendChild(vidEl);
+      } else {
+        const imgEl = document.createElement("img");
+        imgEl.src = src;
+        imgEl.alt = im.isAnimatedClip ? "动态片段" : "手札截图";
+        chip.appendChild(imgEl);
+      }
+      if (isVid || im.isAnimatedClip || /\.gif(?:[?#].*)?$/i.test(String(im.path || ""))) {
+        const badge = document.createElement("span");
+        badge.className = "anime-img-badge";
+        badge.textContent = isVid ? "MP4" : /\.gif/i.test(String(im.path || "")) ? "GIF" : "动图";
+        chip.appendChild(badge);
+      }
       const delBtn = document.createElement("button");
       delBtn.type = "button";
       delBtn.className = "anime-img-del";
       delBtn.textContent = "×";
-      delBtn.title = "移除截图";
+      delBtn.title = "移除附件";
+      delBtn.addEventListener("mousedown", (e) => e.preventDefault());
       delBtn.onclick = () => send("anime-remove-image", { index: idx });
-      chip.append(imgEl, delBtn);
+      chip.appendChild(delBtn);
       hostEl.appendChild(chip);
     });
   }
 
-  function paintAnimeReviews(listHost, anime) {
+  function paintAnimeReviews(listHost, anime, highlightNewest = false) {
     listHost.innerHTML = "";
     const revs = Array.isArray(anime.reviews) ? anime.reviews : [];
     if (!revs.length) {
@@ -3360,9 +3760,9 @@ const CAPSULE_WINDOW_HTML = String.raw`<!DOCTYPE html>
       listHost.appendChild(empty);
       return;
     }
-    revs.forEach((rev) => {
+    revs.forEach((rev, rIdx) => {
       const card = document.createElement("div");
-      card.className = "item-card";
+      card.className = "item-card" + (highlightNewest && rIdx === 0 ? " is-fresh-arrival" : "");
       const meta = document.createElement("div");
       meta.className = "item-meta";
 
@@ -3372,6 +3772,7 @@ const CAPSULE_WINDOW_HTML = String.raw`<!DOCTYPE html>
         tsBtn.className = "anime-rev-ts";
         tsBtn.title = "点击跳转回放该时间点";
         tsBtn.textContent = (rev.scopeCode || "EP") + " · " + rev.timestamp + " ▶";
+        tsBtn.addEventListener("mousedown", (e) => e.preventDefault());
         tsBtn.onclick = () => send("anime-seek-review", { episode: rev.epStart || anime.episode, timestamp: rev.timestamp });
         meta.appendChild(tsBtn);
       } else {
@@ -3387,6 +3788,7 @@ const CAPSULE_WINDOW_HTML = String.raw`<!DOCTYPE html>
       del.type = "button";
       del.className = "txt-link is-danger";
       del.textContent = "删除";
+      del.addEventListener("mousedown", (e) => e.preventDefault());
       del.onclick = () => send("anime-delete-review", { id: rev.id });
       tools.appendChild(del);
       meta.appendChild(tools);
@@ -3399,19 +3801,120 @@ const CAPSULE_WINDOW_HTML = String.raw`<!DOCTYPE html>
         card.appendChild(body);
       }
       if (rev.coverFileUrl) {
-        const img = document.createElement("img");
-        img.className = "anime-rev-thumb";
-        img.src = rev.coverFileUrl;
-        img.alt = "手札配图";
-        card.appendChild(img);
+        if (isVideoClipPathClient(rev.coverPath || rev.coverFileUrl)) {
+          const vid = document.createElement("video");
+          vid.className = "anime-rev-thumb";
+          vid.src = rev.coverFileUrl;
+          vid.autoplay = true;
+          vid.loop = true;
+          vid.muted = true;
+          vid.playsInline = true;
+          card.appendChild(vid);
+        } else {
+          const img = document.createElement("img");
+          img.className = "anime-rev-thumb";
+          img.src = rev.coverFileUrl;
+          img.alt = "手札配图";
+          card.appendChild(img);
+        }
       }
       listHost.appendChild(card);
     });
   }
 
+  function updateAnimeComposerButtons(anime) {
+    const prefs = anime.prefs || {};
+    const frameKey = prefs.shortcutCaptureFrame || "Alt+S";
+    const clipKey = prefs.shortcutCaptureClip || "Alt+G";
+    const submitKey = prefs.shortcutSubmitNote || "Enter";
+    const fmtLabel = prefs.clipFormat === "gif" ? "GIF" : prefs.clipFormat === "mp4" ? "MP4" : "动图";
+    const durLabel = (Number(prefs.clipDurationSec) || 3.5) + "秒";
+
+    const capFrameBtn = cardBody.querySelector("#btnAnimeCapFrame");
+    if (capFrameBtn) {
+      capFrameBtn.disabled = Boolean(anime.frameBusy);
+      capFrameBtn.classList.toggle("is-busy", Boolean(anime.frameBusy));
+      capFrameBtn.title = "从当前视频截取干净静帧（快捷键：" + frameKey + "）";
+      const sp = capFrameBtn.querySelector(".anime-tool-lbl");
+      const kb = capFrameBtn.querySelector(".anime-kbd");
+      if (sp) sp.textContent = anime.frameBusy ? "截帧中…" : "静帧";
+      if (kb) kb.textContent = frameKey;
+    }
+
+    const capClipBtn = cardBody.querySelector("#btnAnimeCapClip");
+    if (capClipBtn) {
+      capClipBtn.disabled = Boolean(anime.clipBusy);
+      capClipBtn.classList.toggle("is-busy", Boolean(anime.clipBusy));
+      capClipBtn.title =
+        "从原片回溯切取过去 " + durLabel + " 为" + fmtLabel + "（" + (prefs.clipWidth || 640) + "px · " + (prefs.clipFps || 15) + "fps，绝不截暂停帧 · 快捷键：" + clipKey + "）";
+      const sp = capClipBtn.querySelector(".anime-tool-lbl");
+      const kb = capClipBtn.querySelector(".anime-kbd");
+      if (sp) sp.textContent = anime.clipBusy ? "切片中…" : "回溯" + fmtLabel;
+      if (kb) kb.textContent = clipKey;
+    }
+
+    const markBtn = cardBody.querySelector("#btnAnimeMarkWatched");
+    if (markBtn) {
+      const lbl = markBtn.querySelector("span");
+      if (lbl) lbl.textContent = "看完第 " + anime.episode + " 集";
+      markBtn.title = "将第 " + anime.episode + " 集记为已看并清理断点";
+    }
+
+    const subBtn = cardBody.querySelector("#btnAnimeSubmit");
+    const ta = cardBody.querySelector("#animeDraftInput");
+    if (subBtn) {
+      subBtn.disabled = !(ta && ta.value.trim()) && !(anime.stagedImages && anime.stagedImages.length);
+      const kb = subBtn.querySelector(".anime-kbd");
+      if (kb) kb.textContent = submitKey === "Ctrl+Enter" ? "Ctrl+↵" : "↵";
+    }
+
+    const rail = cardBody.querySelector("#animeKbdRail");
+    if (rail) {
+      rail.innerHTML =
+        "<span><strong>" + submitKey + "</strong> 记入 · <strong>Space</strong> 续播并收起</span>" +
+        "<span>按 <strong>I</strong> 续写 · <strong>Esc</strong> 收起</span>";
+    }
+  }
+
+  function showAnimeSubmitCelebration(anime) {
+    const confirmEl = cardBody.querySelector("#animeSubmitConfirm");
+    const compEl = cardBody.querySelector(".composer.is-anime");
+    if (!confirmEl) return;
+    const theme = document.body.dataset.theme || "follow";
+    const themeLabel =
+      theme === "roxy"
+        ? "手札已落印"
+        : theme === "cinema"
+        ? "已入片单手札"
+        : theme === "sky"
+        ? "已收入晴空手札"
+        : "已记入手札";
+    const summaryText = anime.lastSubmitSummary ? themeLabel + " · " + anime.lastSubmitSummary : themeLabel;
+    const txtEl = confirmEl.querySelector(".anime-submit-txt");
+    if (txtEl) txtEl.textContent = summaryText;
+
+    confirmEl.classList.remove("is-burst");
+    confirmEl.classList.add("is-visible");
+    void confirmEl.offsetWidth;
+    confirmEl.classList.add("is-burst");
+
+    if (compEl) {
+      compEl.classList.remove("is-just-submitted");
+      void compEl.offsetWidth;
+      compEl.classList.add("is-just-submitted");
+      setTimeout(() => compEl.classList.remove("is-just-submitted"), 680);
+    }
+
+    clearTimeout(confirmClearTimer);
+    confirmClearTimer = setTimeout(() => {
+      confirmEl.classList.remove("is-burst");
+    }, 820);
+  }
+
   function renderAnimeBody(preserveFocus = true) {
     if (!state || !state.anime) return;
     const anime = state.anime;
+    const isFreshSubmit = Number(anime.lastSubmitSeq) > 0 && Number(anime.lastSubmitSeq) !== lastCelebratedSubmitSeq;
     const existingTa = cardBody.querySelector("#animeDraftInput");
     if (preserveFocus && existingTa && cardBody.dataset.renderMode === "anime") {
       if (document.activeElement !== existingTa && existingTa.value !== (anime.draft || "")) {
@@ -3426,17 +3929,13 @@ const CAPSULE_WINDOW_HTML = String.raw`<!DOCTYPE html>
         hintHost.textContent = anime.captureHint || "";
         hintHost.style.display = anime.captureHint ? "block" : "none";
       }
-      const markBtn = cardBody.querySelector("#btnAnimeMarkWatched");
-      if (markBtn) {
-        const lbl = markBtn.querySelector("span");
-        if (lbl) lbl.textContent = "看完第 " + anime.episode + " 集 +1";
-      }
-      const subBtn = cardBody.querySelector("#btnAnimeSubmit");
-      if (subBtn) {
-        subBtn.disabled = !existingTa.value.trim() && !(anime.stagedImages && anime.stagedImages.length);
-      }
+      updateAnimeComposerButtons(anime);
       const revsHost = cardBody.querySelector("#animeReviewsHost");
-      if (revsHost) paintAnimeReviews(revsHost, anime);
+      if (revsHost) paintAnimeReviews(revsHost, anime, isFreshSubmit);
+      if (isFreshSubmit) {
+        lastCelebratedSubmitSeq = Number(anime.lastSubmitSeq);
+        showAnimeSubmitCelebration(anime);
+      }
       return;
     }
 
@@ -3450,13 +3949,22 @@ const CAPSULE_WINDOW_HTML = String.raw`<!DOCTYPE html>
     paintAnimeSubtitles(subsHost, anime);
     cardBody.appendChild(subsHost);
 
-    // 2. 极速秒记创作区（Enter 秒发 · Shift+Enter 换行 · Ctrl+V 粘贴截图 · 一键净画截帧）
+    // 2. 极速纯键盘秒记创作区（自定义静帧/回溯动图/提交快捷键 · 防按钮抢焦 · 提交确认动效）
     const comp = document.createElement("div");
     comp.className = "composer is-anime";
 
+    const prefs = anime.prefs || {};
+    const submitKeyLabel = prefs.shortcutSubmitNote || "Enter";
     const ta = document.createElement("textarea");
     ta.id = "animeDraftInput";
-    ta.placeholder = "记一句本集吐槽或台词感触…（Enter 记入 · Shift+Enter 换行 · Ctrl+V 粘贴截图）";
+    ta.placeholder =
+      "记一句本集吐槽或台词感触…（" +
+      submitKeyLabel +
+      " 记入 · " +
+      (prefs.shortcutCaptureFrame || "Alt+S") +
+      " 静帧 · " +
+      (prefs.shortcutCaptureClip || "Alt+G") +
+      " 回溯动图 · Ctrl+V 粘贴图）";
     ta.value = anime.draft || "";
 
     const imgsHost = document.createElement("div");
@@ -3476,54 +3984,62 @@ const CAPSULE_WINDOW_HTML = String.raw`<!DOCTYPE html>
     const leftTools = document.createElement("div");
     leftTools.className = "anime-comp-tools";
 
-    const capBtn = document.createElement("button");
-    capBtn.type = "button";
-    capBtn.className = "anime-tool-btn";
-    capBtn.title = "从当前视频截取干净画面帧（不带播放器界面）";
-    capBtn.innerHTML = '<svg class="ico" style="width:14px;height:14px" viewBox="0 0 24 24"><path d="M4 8.5A2 2 0 0 1 6 6.5h2.2l1.4-2h4.8l1.4 2H18a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><circle cx="12" cy="13" r="3.2"/></svg><span>截取画面</span>';
-    capBtn.onclick = () => {
-      send("anime-capture-frame", {
-        timecode: inpAnimeTime.value.trim()
-      });
+    const capFrameBtn = document.createElement("button");
+    capFrameBtn.type = "button";
+    capFrameBtn.id = "btnAnimeCapFrame";
+    capFrameBtn.className = "anime-tool-btn";
+    capFrameBtn.innerHTML =
+      '<svg class="ico" style="width:13px;height:13px" viewBox="0 0 24 24"><path d="M4 8.5A2 2 0 0 1 6 6.5h2.2l1.4-2h4.8l1.4 2H18a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><circle cx="12" cy="13" r="3.2"/></svg>' +
+      '<span class="anime-tool-lbl">静帧</span><kbd class="anime-kbd">Alt+S</kbd>';
+    capFrameBtn.addEventListener("mousedown", (e) => e.preventDefault());
+    capFrameBtn.onclick = () => {
+      triggerAnimeFrameCaptureClient();
+      if (ta && document.activeElement !== ta) {
+        try { ta.focus(); } catch (_) {}
+      }
+    };
+
+    const capClipBtn = document.createElement("button");
+    capClipBtn.type = "button";
+    capClipBtn.id = "btnAnimeCapClip";
+    capClipBtn.className = "anime-tool-btn";
+    capClipBtn.innerHTML =
+      '<svg class="ico" style="width:13px;height:13px" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2.2"/><path d="M7 5v14M17 5v14M10.5 9.5l4.2 2.5-4.2 2.5z"/></svg>' +
+      '<span class="anime-tool-lbl">回溯动图</span><kbd class="anime-kbd">Alt+G</kbd>';
+    capClipBtn.addEventListener("mousedown", (e) => e.preventDefault());
+    capClipBtn.onclick = () => {
+      triggerAnimeClipCaptureClient();
+      if (ta && document.activeElement !== ta) {
+        try { ta.focus(); } catch (_) {}
+      }
     };
 
     const markBtn = document.createElement("button");
     markBtn.type = "button";
     markBtn.id = "btnAnimeMarkWatched";
     markBtn.className = "anime-tool-btn";
-    markBtn.title = "将本集记为已看并清理本集断点";
-    markBtn.innerHTML = '<svg class="ico" style="width:13px;height:13px" viewBox="0 0 24 24"><path d="m5 12.5 4.2 4.2L19 7"/></svg><span>看完第 ' + anime.episode + ' 集 +1</span>';
+    markBtn.innerHTML =
+      '<svg class="ico" style="width:13px;height:13px" viewBox="0 0 24 24"><path d="m5 12.5 4.2 4.2L19 7"/></svg><span>看完第 ' + anime.episode + " 集</span>";
+    markBtn.addEventListener("mousedown", (e) => e.preventDefault());
     markBtn.onclick = () => send("anime-mark-watched", { fromExpanded: true });
 
-    leftTools.append(capBtn, markBtn);
+    leftTools.append(capFrameBtn, capClipBtn, markBtn);
 
     const submitBtn = document.createElement("button");
     submitBtn.type = "button";
     submitBtn.id = "btnAnimeSubmit";
     submitBtn.className = "primary-btn";
-    submitBtn.textContent = "记入手札";
+    submitBtn.innerHTML = '<span>记入手札</span><kbd class="anime-kbd">↵</kbd>';
     submitBtn.disabled = !ta.value.trim() && !(anime.stagedImages && anime.stagedImages.length);
-
-    const submitAnimeNote = () => {
-      const txt = ta.value.trim();
-      const hasImgs = Boolean(state && state.anime && state.anime.stagedImages && state.anime.stagedImages.length);
-      if (!txt && !hasImgs) return;
-      const tc = normalizeTimecodeClient(inpAnimeTime.value);
-      ta.value = "";
-      submitBtn.disabled = true;
-      send("anime-add-review", { text: txt, timecode: tc });
-    };
+    submitBtn.addEventListener("mousedown", (e) => e.preventDefault());
+    submitBtn.onclick = () => triggerAnimeSubmitClient();
 
     ta.addEventListener("input", () => {
       const hasImgs = Boolean(state && state.anime && state.anime.stagedImages && state.anime.stagedImages.length);
       submitBtn.disabled = !ta.value.trim() && !hasImgs;
+      const confirmEl = cardBody.querySelector("#animeSubmitConfirm");
+      if (confirmEl && ta.value.trim()) confirmEl.classList.remove("is-visible", "is-burst");
       send("anime-draft-input", { text: ta.value });
-    });
-    ta.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
-        e.preventDefault();
-        submitAnimeNote();
-      }
     });
     ta.addEventListener("paste", (e) => {
       const items = e.clipboardData && e.clipboardData.items;
@@ -3552,17 +4068,41 @@ const CAPSULE_WINDOW_HTML = String.raw`<!DOCTYPE html>
       }
     });
 
-    submitBtn.onclick = submitAnimeNote;
     foot.append(leftTools, submitBtn);
-    comp.append(ta, imgsHost, hintHost, foot);
+
+    const kbdRail = document.createElement("div");
+    kbdRail.className = "anime-kbd-rail";
+    kbdRail.id = "animeKbdRail";
+
+    comp.append(ta, imgsHost, hintHost, foot, kbdRail);
     cardBody.appendChild(comp);
+
+    // 2.5 提交确认感条（高动效档位呈现印章/扫光动效 + 空格续播提示）
+    const confirmBar = document.createElement("div");
+    confirmBar.className = "anime-submit-confirm";
+    confirmBar.id = "animeSubmitConfirm";
+    confirmBar.setAttribute("role", "status");
+    confirmBar.innerHTML =
+      '<span class="anime-submit-confirm-main">' +
+      '<span class="anime-submit-seal"><svg class="ico" style="width:12px;height:12px" viewBox="0 0 24 24"><path d="m5 12.5 4.2 4.2L19 7"/></svg></span>' +
+      '<span class="anime-submit-txt">已记入手札</span>' +
+      "</span>" +
+      '<span class="anime-submit-hint">按空格续播并收起</span>';
+    cardBody.appendChild(confirmBar);
+
+    updateAnimeComposerButtons(anime);
 
     // 3. 本番最近手札列表
     const revsHost = document.createElement("div");
     revsHost.className = "list-col";
     revsHost.id = "animeReviewsHost";
-    paintAnimeReviews(revsHost, anime);
+    paintAnimeReviews(revsHost, anime, isFreshSubmit);
     cardBody.appendChild(revsHost);
+
+    if (isFreshSubmit) {
+      lastCelebratedSubmitSeq = Number(anime.lastSubmitSeq);
+      showAnimeSubmitCelebration(anime);
+    }
   }
 
   ipcRenderer.on("bm-host-hover", (_ev, data) => {
@@ -3590,7 +4130,9 @@ const CAPSULE_WINDOW_HTML = String.raw`<!DOCTYPE html>
 
     document.body.classList.remove("is-retiring");
     document.body.dataset.mode = mode;
+    document.title = mode === "anime" ? "看番侧边手札" : "游戏侧边手札";
     document.body.dataset.theme = app.theme || "follow";
+    document.body.dataset.motionTier = app.motionLevel || "full";
     document.body.dataset.side = cap.dockSide === "left" ? "left" : "right";
     document.body.classList.toggle("is-dark", Boolean(app.isDark));
     document.body.classList.toggle("is-expanded", Boolean(rt.expanded));
@@ -4130,6 +4672,15 @@ function handleCapsuleIpcMessage(plugin, msg) {
       reassertCapsuleTopmost(rt);
       applyTempTaskbarAutoHideIfPermitted(plugin);
       if (rt.mode === "anime") {
+        // 展开看番手札瞬间同步准备键盘焦点，支持纯键盘直接打字/截帧/切动图/按空格续播收起
+        if (rt.win && !rt.win.isDestroyed()) {
+          rt.focusOwnedNow = true;
+          try {
+            rt.win.setFocusable(true);
+            reassertCapsuleTopmost(rt);
+            rt.win.focus();
+          } catch (_) {}
+        }
         try {
           const companion = require("./media-companion-core.js");
           companion.pauseActiveCompanionPlayer(plugin).then((res) => {
@@ -4140,6 +4691,33 @@ function handleCapsuleIpcMessage(plugin, msg) {
           }).catch(() => {});
         } catch (_) {}
       }
+    }
+    broadcastToCapsuleWindow(plugin, rt.expanded && rt.mode === "anime" ? { focusAnimeInput: true } : {});
+    return;
+  }
+
+  if (msg.type === "anime-space-resume-collapse") {
+    rt.expanded = false;
+    rt.focusOwnedNow = false;
+    if (rt.win && !rt.win.isDestroyed()) {
+      try {
+        rt.win.blur();
+        rt.win.setFocusable(false);
+        setHostMousePassThrough(rt, true);
+        reassertCapsuleTopmost(rt);
+      } catch (_) {}
+    }
+    restoreTempTaskbarAutoHide(plugin);
+    if (rt.mode === "anime") {
+      rt.pausedByPlugin = false;
+      try {
+        const companion = require("./media-companion-core.js");
+        if (typeof companion.resumeActiveCompanionPlayer === "function") {
+          companion.resumeActiveCompanionPlayer(plugin, { forceIfPaused: true }).catch(() => {});
+        } else {
+          companion.resumeActiveCompanionPlayerIfPausedByPlugin(plugin).catch(() => {});
+        }
+      } catch (_) {}
     }
     broadcastToCapsuleWindow(plugin);
     return;
@@ -4272,6 +4850,10 @@ function handleCapsuleIpcMessage(plugin, msg) {
       broadcastToCapsuleWindow(plugin);
       return;
     }
+    if (rt.animeFrameBusy) return;
+    rt.animeFrameBusy = true;
+    rt.animeCaptureHint = "";
+    broadcastToCapsuleWindow(plugin);
     const parsedSec = msg.timecode ? noteUtils.parseTimestampToSeconds(msg.timecode) : null;
     const targetSec = parsedSec !== null ? parsedSec : (Number(act.positionSec) || 0);
     (async () => {
@@ -4290,13 +4872,65 @@ function handleCapsuleIpcMessage(plugin, msg) {
           rt.animeStagedImagesByKey[key].push({
             path: capRes.path,
             resourceUrl: capRes.resourceUrl,
-            fileUrl: capRes.fileUrl
+            fileUrl: capRes.fileUrl,
+            isAnimatedClip: false
           });
         } else {
           rt.animeCaptureHint = (capRes && capRes.hint) || "未检测到 FFmpeg 或 MPV，请直接使用 Ctrl+V 粘贴截图";
         }
       } catch (err) {
         rt.animeCaptureHint = `截帧失败（可直接使用 Ctrl+V 粘贴截图）：${err?.message || ""}`;
+      } finally {
+        rt.animeFrameBusy = false;
+      }
+      broadcastToCapsuleWindow(plugin);
+    })();
+    return;
+  }
+
+  if (msg.type === "anime-capture-clip") {
+    const act = rt.activeAnime;
+    const key = (act && act.animeKey) || "__preview_anime__";
+    if (!act || !act.item || key === "__preview_anime__") {
+      rt.animeCaptureHint = "预览模式下暂不执行真实视频回溯切片；实际播放本地视频时按一键即可切取过去几秒为动态 WebP / GIF / MP4";
+      broadcastToCapsuleWindow(plugin);
+      return;
+    }
+    if (rt.animeClipBusy) return;
+    const parsedSec = msg.timecode ? noteUtils.parseTimestampToSeconds(msg.timecode) : null;
+    const liveSec = act.precision === "exact_ms" && Number.isFinite(Number(act.positionSec)) ? Number(act.positionSec) : null;
+    const targetSec = parsedSec !== null ? parsedSec : liveSec;
+    rt.animeClipBusy = true;
+    rt.animeCaptureHint = "正在从原片回溯切取动态片段（不截暂停帧）…";
+    broadcastToCapsuleWindow(plugin);
+    (async () => {
+      try {
+        const companion = require("./media-companion-core.js");
+        const clipRes = await companion.captureRetroactiveAnimeClip(plugin, {
+          item: act.item,
+          episode: act.episode,
+          videoPath: act.videoPath,
+          positionSec: targetSec,
+          videoDurationSec: act.durationSec || 0
+        });
+        if (clipRes && clipRes.ok) {
+          const kb = Math.max(1, Math.round((Number(clipRes.bytes) || 0) / 1024));
+          const fmtTag = String(clipRes.format || "webp").toUpperCase();
+          rt.animeCaptureHint = `已回溯切取 ${clipRes.durationSec}s ${fmtTag} 片段（${kb} KB），可继续补充文字后直接回车记入`;
+          if (!Array.isArray(rt.animeStagedImagesByKey[key])) rt.animeStagedImagesByKey[key] = [];
+          rt.animeStagedImagesByKey[key].push({
+            path: clipRes.path,
+            resourceUrl: clipRes.resourceUrl,
+            fileUrl: clipRes.fileUrl,
+            isAnimatedClip: true
+          });
+        } else {
+          rt.animeCaptureHint = (clipRes && clipRes.hint) || "动态片段截取失败，请检查 FFmpeg 与视频时间码";
+        }
+      } catch (err) {
+        rt.animeCaptureHint = `动态片段截取失败：${err?.message || ""}`;
+      } finally {
+        rt.animeClipBusy = false;
       }
       broadcastToCapsuleWindow(plugin);
     })();
@@ -4380,6 +5014,8 @@ function handleCapsuleIpcMessage(plugin, msg) {
     rt.animeDraftByKey[key] = "";
     rt.animeStagedImagesByKey[key] = [];
     rt.animeCaptureHint = "";
+    rt.animeLastSubmitSeq = (Number(rt.animeLastSubmitSeq) || 0) + 1;
+    rt.animeLastSubmitSummary = finalTs ? `${scopeCode} · ${finalTs}` : scopeCode;
 
     (async () => {
       if (act && act.item && act.item.file) {
@@ -4396,14 +5032,33 @@ function handleCapsuleIpcMessage(plugin, msg) {
             plugin._activeReviewStudioModal.render({ focusComposerText: false });
           }
         } catch (_) {}
+      } else {
+        // 预览模式同样实时插入展示，方便用户直接体验确认动效与空格收起节奏
+        const curPreview = Array.isArray(rt.previewAnimeReviews) ? rt.previewAnimeReviews.slice() : [
+          {
+            id: "sample-rev-1",
+            scopeCode: "EP03",
+            scopeDisplay: "第03话",
+            timestamp: "08:45",
+            typeLabel: "吐槽",
+            text: "这段推轨配弦乐太克制了，情绪刚好顶上来。",
+            coverPath: "",
+            coverFileUrl: ""
+          }
+        ];
+        curPreview.unshift({
+          id: `preview-${Date.now()}`,
+          scopeCode,
+          scopeDisplay: `第${String(epNum).padStart(2, "0")}话`,
+          timestamp: finalTs,
+          typeLabel: "吐槽",
+          text: bodyText,
+          coverPath: stagedImgs[0] ? stagedImgs[0].path : "",
+          coverFileUrl: stagedImgs[0] ? (stagedImgs[0].fileUrl || stagedImgs[0].resourceUrl || "") : ""
+        });
+        rt.previewAnimeReviews = curPreview.slice(0, 12);
       }
-      if (rt.pausedByPlugin) {
-        rt.pausedByPlugin = false;
-        try {
-          const companion = require("./media-companion-core.js");
-          await companion.resumeActiveCompanionPlayerIfPausedByPlugin(plugin);
-        } catch (_) {}
-      }
+      // 提交后保持暂停态以便确认记录或连写第二条；用户轻按空格、按 Esc 或收起手札时立即恢复视频播放
       broadcastToCapsuleWindow(plugin);
     })();
     return;

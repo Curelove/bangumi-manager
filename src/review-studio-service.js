@@ -200,7 +200,9 @@ function detectInstalledVideoPlayers(plugin) {
     ],
     dandanplay: [
       path.join(appData, "弹弹play/dandanplay.exe"),
+      path.join(appData, "dandanplay/dandanplay.exe"),
       path.join(localAppData, "弹弹play/dandanplay.exe"),
+      path.join(localAppData, "dandanplay/dandanplay.exe"),
       path.join(localAppData, "Programs/弹弹play/dandanplay.exe"),
       ...winDrives.flatMap((d) => [
         `${d}/Program Files/弹弹play/dandanplay.exe`,
@@ -411,7 +413,7 @@ function findLocalEpisodeVideoFile(item, targetEpisode = null, plugin = null) {
 }
 
 /**
- * 调用本地视频播放器打开对应集数并（若带有时间戳）空降到指定画面
+ * 调用本地视频播放器（或在线观看 / 云盘协同路由）打开对应集数并（若带有时间戳）空降到指定画面
  */
 async function launchVideoAtEpisodeAndTimestamp(plugin, item, options = {}) {
   const NoticeClass = globalThis.__BangumiManagerNotice;
@@ -420,51 +422,44 @@ async function launchVideoAtEpisodeAndTimestamp(plugin, item, options = {}) {
   const normTs = noteUtils.normalizeTimestampInput(rawTimestamp);
   const seconds = normTs ? noteUtils.parseTimestampToSeconds(normTs) : null;
 
-  if (!isDesktopNodeAvailable()) {
-    // 移动端若开启 NAS 桥接，优先尝试在网页端打开对应剧集
+  const delegateToInstantWatchRouter = async () => {
     try {
-      const nasSvc = require("./nas-media-bridge-service.js");
-      if (nasSvc && nasSvc.isNasBridgeEnabled(plugin)) {
-        const nasRes = await nasSvc.resolveNasEpisodeForAnime(plugin, item, episode);
-        if (nasRes && nasRes.found) {
-          return await nasSvc.launchNasEpisodeStream(plugin, item, nasRes.episodeNumber, {
-            resolved: nasRes,
-            timestamp: normTs
-          });
-        }
+      const watchRouter = require("./instant-watch-router-service.js");
+      if (watchRouter && typeof watchRouter.launchOnlineOrCloudWatch === "function") {
+        return await watchRouter.launchOnlineOrCloudWatch(plugin, item, {
+          episode,
+          timestamp: normTs,
+          forceDrawer: Boolean(options.forceDrawer),
+          anchorEl: options.anchorEl || null,
+          sourceRoot: options.sourceRoot || null,
+          triggerBtn: options.triggerBtn || null,
+          onPreferenceChanged: options.onPreferenceChanged || null
+        });
       }
     } catch (_) {}
+    return null;
+  };
+
+  if (options.forceDrawer) {
+    const routed = await delegateToInstantWatchRouter();
+    if (routed) return routed;
+  }
+
+  if (!isDesktopNodeAvailable()) {
+    const routed = await delegateToInstantWatchRouter();
+    if (routed) return routed;
     if (normTs && typeof navigator !== "undefined" && navigator.clipboard) {
       const copyPayload = episode ? `EP${String(episode).padStart(2, "0")} ${normTs}` : normTs;
       await navigator.clipboard.writeText(copyPayload).catch(() => {});
-    }
-    if (NoticeClass) {
-      new NoticeClass(
-        normTs
-          ? `当前为移动端环境，暂不支持拉起电脑端视频播放器（时间码 ${normTs} 已复制到剪贴板）。`
-          : "当前为移动端环境，暂不支持拉起电脑端视频播放器。",
-        4200
-      );
     }
     return { ok: false, fallbackCopied: Boolean(normTs), mobileEnv: true };
   }
 
   const matchRes = findLocalEpisodeVideoFile(item, episode, plugin);
   if (!matchRes.found || !matchRes.videoFile) {
-    // 若开启 NAS 桥接且本地无该集文件，优雅尝试 NAS 串流直拉
-    try {
-      const nasSvc = require("./nas-media-bridge-service.js");
-      if (nasSvc && nasSvc.isNasBridgeEnabled(plugin)) {
-        const nasRes = await nasSvc.resolveNasEpisodeForAnime(plugin, item, episode);
-        if (nasRes && nasRes.found) {
-          return await nasSvc.launchNasEpisodeStream(plugin, item, nasRes.episodeNumber, {
-            resolved: nasRes,
-            timestamp: normTs
-          });
-        }
-      }
-    } catch (_) {}
-    // 温和降级：复制时间码到剪贴板并给出友善轻提示，绝不报错打扰
+    const routed = await delegateToInstantWatchRouter();
+    if (routed) return routed;
+    // 兜底复制时间码
     if (normTs && typeof navigator !== "undefined" && navigator.clipboard) {
       const copyPayload = episode ? `EP${String(episode).padStart(2, "0")} ${normTs}` : normTs;
       await navigator.clipboard.writeText(copyPayload).catch(() => {});
@@ -477,14 +472,7 @@ async function launchVideoAtEpisodeAndTimestamp(plugin, item, options = {}) {
       localMediaIndexService.notifyMissingEpisodeWithRecovery(plugin, item, episode, missingItem);
     } else if (NoticeClass) {
       const epText = episode ? `第 ${String(episode).padStart(2, "0")} 集` : "对应剧集";
-      if (normTs) {
-        new NoticeClass(
-          `本地暂未找到《${item?.name || "作品"}》${epText}视频文件，已将时间码 ${normTs} 复制到剪贴板。`,
-          4500
-        );
-      } else {
-        new NoticeClass(`本地暂未找到《${item?.name || "作品"}》${epText}视频文件。`, 4000);
-      }
+      new NoticeClass(`本地暂未找到《${item?.name || "作品"}》${epText}视频文件。`, 4000);
     }
     return { ok: false, fallbackCopied: Boolean(normTs), matchRes };
   }
@@ -814,10 +802,14 @@ function formatBatchReviewsCopyText(item, reviews) {
   return headerLines.join("\n").trim();
 }
 
+function isVideoReviewAttachmentPath(rawPath) {
+  return /\.(?:mp4|webm|mov|m4v)(?:[?#].*)?$/i.test(String(rawPath || "").trim());
+}
+
 /**
- * 打开全屏大图预览 Lightbox
+ * 打开全屏大图/动图/短视频预览 Lightbox
  */
-function openReviewImageLightbox(resourceUrl, caption = "") {
+function openReviewImageLightbox(resourceUrl, caption = "", rawPath = "") {
   if (!resourceUrl || typeof document === "undefined") return;
   const existing = document.querySelector(".curator-review-lightbox-backdrop");
   if (existing) existing.remove();
@@ -828,11 +820,23 @@ function openReviewImageLightbox(resourceUrl, caption = "") {
   const box = document.createElement("div");
   box.className = "curator-review-lightbox-box";
 
-  const img = document.createElement("img");
-  img.className = "curator-review-lightbox-img";
-  img.src = resourceUrl;
-  img.alt = caption || "手札配图预览";
-  box.appendChild(img);
+  const isVideo = isVideoReviewAttachmentPath(rawPath || resourceUrl);
+  if (isVideo) {
+    const vid = document.createElement("video");
+    vid.className = "curator-review-lightbox-img";
+    vid.src = resourceUrl;
+    vid.autoplay = true;
+    vid.loop = true;
+    vid.controls = true;
+    vid.playsInline = true;
+    box.appendChild(vid);
+  } else {
+    const img = document.createElement("img");
+    img.className = "curator-review-lightbox-img";
+    img.src = resourceUrl;
+    img.alt = caption || "手札配图预览";
+    box.appendChild(img);
+  }
 
   if (caption) {
     const cap = document.createElement("div");
@@ -1139,15 +1143,31 @@ function openAnimeReviewStudioModal(plugin, item, options = {}) {
         } catch (_) {}
       }
 
-      // NAS 轻量只读异步探测：仅开启 NAS 桥接且本地无当前集视频文件时，命中后展示「NAS 播放第 X 集」
+      // 在线观看与私有云盘快捷播放（仅本地无当前集文件时展示，避免与本地空降重叠）
       try {
         const nasSvc = require("./nas-media-bridge-service.js");
+        const watchRouter = require("./instant-watch-router-service.js");
         const curEpNum = Math.max(1, parseInt(this.composerEpStart, 10) || Math.max(1, Number(this.item.watchedEpisodes) || 1));
         const hasLocalEp = Boolean(
           localRes &&
             Array.isArray(localRes.videoFiles) &&
             localRes.videoFiles.some((vf) => Number(vf.episode) === curEpNum)
         );
+        if (!hasLocalEp && watchRouter && typeof watchRouter.openWatchSourceDrawer === "function") {
+          const watchBtn = headerActions.createEl("button", {
+            cls: "curator-dl-btn"
+          });
+          const preview = watchRouter.peekBestWatchAction(this.plugin, this.item, curEpNum);
+          v07Core.setBtnIconLabel(watchBtn, "play", preview?.canDirectLaunch ? preview.label : `在线观看第 ${curEpNum} 集`, 14);
+          watchBtn.title = "在线播放或切换观看来源（B站 / Animeko / Kazumi / 云盘）";
+          watchBtn.onclick = () => {
+            watchRouter.openWatchSourceDrawer(this.plugin, this.item, {
+              episode: curEpNum,
+              timestamp: this.composerTimestamp
+            });
+          };
+          headerActions.insertBefore(watchBtn, headerActions.firstChild);
+        }
         if (nasSvc && nasSvc.isNasBridgeEnabled(this.plugin) && !hasLocalEp) {
           const nasSeq = (this._nasProbeSeq || 0) + 1;
           this._nasProbeSeq = nasSeq;
@@ -1158,13 +1178,25 @@ function openAnimeReviewStudioModal(plugin, item, options = {}) {
               const nasBtn = headerActions.createEl("button", {
                 cls: "curator-dl-btn is-accent"
               });
-              v07Core.setBtnIconLabel(nasBtn, "play", `NAS 播放第 ${nasRes.episodeNumber} 集`, 14);
+              v07Core.setBtnIconLabel(nasBtn, "play", `云端播第 ${nasRes.episodeNumber} 集`, 14);
               nasBtn.title = `通过 ${nasRes.serverLabel} 串流播放第 ${nasRes.episodeNumber} 集`;
               nasBtn.onclick = () => {
-                nasSvc.launchNasEpisodeStream(this.plugin, this.item, nasRes.episodeNumber, {
-                  resolved: nasRes,
-                  timestamp: this.composerTimestamp
-                });
+                if (watchRouter && typeof watchRouter.executeWatchTarget === "function") {
+                  watchRouter.executeWatchTarget(
+                    this.plugin,
+                    this.item,
+                    { kind: "cloud", resolved: nasRes },
+                    {
+                      episode: nasRes.episodeNumber,
+                      timestamp: this.composerTimestamp
+                    }
+                  );
+                } else {
+                  nasSvc.launchNasEpisodeStream(this.plugin, this.item, nasRes.episodeNumber, {
+                    resolved: nasRes,
+                    timestamp: this.composerTimestamp
+                  });
+                }
               };
               headerActions.insertBefore(nasBtn, headerActions.firstChild);
             })
@@ -2126,31 +2158,48 @@ function openAnimeReviewStudioModal(plugin, item, options = {}) {
       }
 
       if (coverUrl) {
-        // 形态 2：有封面图/配图的手札（图文相映布局，支持点击放大与多图封面一键切换）
+        // 形态 2：有封面图/配图/短视频片段的手札（图文相映布局，支持点击放大与多图封面一键切换）
         const mediaBody = card.createDiv("curator-rc-illustrated-body");
         const coverFrame = mediaBody.createDiv("curator-rc-cover-frame");
         const heroAlt = rev.title || rev.scopeDisplay || "手札封面";
-        const heroImg = coverFrame.createEl("img", {
-          cls: "curator-rc-cover-img",
-          attr: { src: coverUrl, alt: heroAlt }
-        });
-        heroImg.src = coverUrl;
-        heroImg.alt = heroAlt;
-        heroImg.onerror = () => {
-          coverFrame.remove();
-        };
-        heroImg.onclick = () =>
-          openReviewImageLightbox(coverUrl, `${this.item.name} · ${rev.scopeDisplay} ${rev.timestamp || ""}`);
+        const coverIsVideo = isVideoReviewAttachmentPath(coverPath || coverUrl);
+        if (coverIsVideo) {
+          const heroVid = coverFrame.createEl("video", {
+            cls: "curator-rc-cover-img",
+            attr: { src: coverUrl }
+          });
+          heroVid.autoplay = true;
+          heroVid.loop = true;
+          heroVid.muted = true;
+          heroVid.playsInline = true;
+          heroVid.onerror = () => {
+            coverFrame.remove();
+          };
+          heroVid.onclick = () =>
+            openReviewImageLightbox(coverUrl, `${this.item.name} · ${rev.scopeDisplay} ${rev.timestamp || ""}`, coverPath);
+        } else {
+          const heroImg = coverFrame.createEl("img", {
+            cls: "curator-rc-cover-img",
+            attr: { src: coverUrl, alt: heroAlt }
+          });
+          heroImg.src = coverUrl;
+          heroImg.alt = heroAlt;
+          heroImg.onerror = () => {
+            coverFrame.remove();
+          };
+          heroImg.onclick = () =>
+            openReviewImageLightbox(coverUrl, `${this.item.name} · ${rev.scopeDisplay} ${rev.timestamp || ""}`, coverPath);
+        }
 
         coverFrame.createSpan({
           cls: "curator-rc-cover-badge",
-          text: rev.images.length > 1 ? `★ 封面 · 共 ${rev.images.length} 图` : "★ 手札封面"
+          text: rev.images.length > 1 ? `★ 封面 · 共 ${rev.images.length} 项` : coverIsVideo ? "▶ 动态片段" : "★ 手札封面"
         });
 
         const textCol = mediaBody.createDiv("curator-rc-text-col");
         this.renderFormattedReviewParagraphs(textCol, rev);
 
-        // 若包含多张配图，展示微缩胶片条并支持一键点击切换为封面
+        // 若包含多张配图/动态片段，展示微缩胶片条并支持一键点击切换为封面
         if (rev.images.length > 1) {
           const galleryRow = textCol.createDiv("curator-rc-subgallery");
           rev.images.forEach((im) => {
@@ -2159,15 +2208,27 @@ function openAnimeReviewStudioModal(plugin, item, options = {}) {
             const subItem = galleryRow.createDiv(
               `curator-rc-subthumb ${isCurrentCover ? "is-active-cover" : ""}`
             );
-            const sImg = subItem.createEl("img", {
-              attr: { src: subUrl, alt: im.path || "配图" }
-            });
-            sImg.src = subUrl;
-            sImg.alt = im.path || "配图";
-            sImg.onerror = () => {
-              subItem.remove();
-            };
-            sImg.onclick = () => openReviewImageLightbox(subUrl, im.path);
+            if (isVideoReviewAttachmentPath(im.path || subUrl)) {
+              const sVid = subItem.createEl("video", { attr: { src: subUrl } });
+              sVid.autoplay = true;
+              sVid.loop = true;
+              sVid.muted = true;
+              sVid.playsInline = true;
+              sVid.onerror = () => {
+                subItem.remove();
+              };
+              sVid.onclick = () => openReviewImageLightbox(subUrl, im.path, im.path);
+            } else {
+              const sImg = subItem.createEl("img", {
+                attr: { src: subUrl, alt: im.path || "配图" }
+              });
+              sImg.src = subUrl;
+              sImg.alt = im.path || "配图";
+              sImg.onerror = () => {
+                subItem.remove();
+              };
+              sImg.onclick = () => openReviewImageLightbox(subUrl, im.path, im.path);
+            }
 
             if (!isCurrentCover) {
               const setCoverBtn = subItem.createEl("button", {

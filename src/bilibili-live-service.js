@@ -4,6 +4,7 @@ const {
   isDesktopNodeAvailable,
   isTabletEnv,
   isIosEnv,
+  openExternalUrlInSystemBrowser,
   openExternalSchemeWithFallback,
   tryRequireNode
 } = require("./platform-env.js");
@@ -175,22 +176,7 @@ function openLiveRoomByTarget(roomId, target = "auto", webFallbackUrl = "") {
 }
 
 function openExternalUrlSafely(url) {
-  if (!url) return false;
-  try {
-    if (isDesktopNodeAvailable()) {
-      const electronMod = tryRequireNode("electron");
-      if (electronMod && electronMod.shell && typeof electronMod.shell.openExternal === "function") {
-        electronMod.shell.openExternal(url);
-        return true;
-      }
-    }
-  } catch (_) {}
-  try {
-    window.open(url, "_blank", "noopener,noreferrer");
-    return true;
-  } catch (_) {
-    return false;
-  }
+  return openExternalUrlInSystemBrowser(url);
 }
 
 function formatLiveStatusLabel(liveStatus) {

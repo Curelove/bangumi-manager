@@ -17,7 +17,8 @@
  *   emptyText
  * }
  */
-const { h, clear, icon, coverEl, segmented, button, motionEnabled, wait, emptyState, applyAmbient } = require("./v07-core.js");
+const { h, clear, icon, coverEl, segmented, button, motionTier, motionEnabled, wait, emptyState, applyAmbient } = require("./v07-core.js");
+const { playRandomPickLanding } = require("./v08-section-choreography.js");
 
 function weightedPick(list, weightFn, avoidKey, getKey) {
   if (!list.length) return null;
@@ -47,7 +48,8 @@ function renderRandomPicker(host, cfg) {
     scope: cfg.scope || (cfg.scopes[0] && cfg.scopes[0].id),
     result: null,
     lastKey: null,
-    busy: false
+    busy: false,
+    drawToken: 0
   };
   const getKey = cfg.getKey || ((x) => x.id || x.title);
   const getTitle = cfg.getTitle || ((x) => x.title || x.name);
@@ -75,7 +77,10 @@ function renderRandomPicker(host, cfg) {
     cfg.scopes.map((s) => ({ value: s.id, label: s.label, title: s.hint || "" })),
     state.scope,
     (v) => {
-      if (v === state.scope || state.busy) return;
+      if (v === state.scope) return;
+      state.drawToken += 1;
+      state.busy = false;
+      root.classList.remove("is-drawing");
       const prevIdx = cfg.scopes.findIndex((s) => s.id === state.scope);
       const nextIdx = cfg.scopes.findIndex((s) => s.id === v);
       const dir = nextIdx >= prevIdx ? 1 : -1;
@@ -195,27 +200,45 @@ function renderRandomPicker(host, cfg) {
     const sc = currentScope();
     const winner = weightedPick(list, sc && sc.weight, state.lastKey, getKey);
     if (!winner) return;
+    const myToken = ++state.drawToken;
     state.busy = true;
     root.classList.add("is-drawing");
     root.classList.remove("has-result");
     clear(info);
     info.appendChild(h("div.bm7-pick-rolling", { text: "正在翻找…" }));
 
-    if (motionEnabled(root)) {
+    const tier = typeof motionTier === "function" ? motionTier(root) : motionEnabled(root) ? "full" : "off";
+    const themeRoot = root.closest ? root.closest(".bm7-root") : null;
+    const themeId = (themeRoot && themeRoot.getAttribute && themeRoot.getAttribute("data-bm7-theme")) || "follow";
+    const celFx = (themeRoot && themeRoot.getAttribute && themeRoot.getAttribute("data-bm8-cel-fx")) || "prism";
+
+    if (tier === "full") {
       const reel = shuffled(list.filter((x) => x !== winner), Math.min(9, Math.max(3, list.length - 1)));
-      const delays = [55, 60, 66, 74, 86, 102, 124, 152, 190, 240];
+      const delays =
+        themeId === "cinema"
+          ? [68, 68, 76, 84, 96, 118, 146, 178, 210]
+          : [55, 60, 66, 74, 86, 102, 124, 152, 190, 240];
       for (let i = 0; i < reel.length; i++) {
+        if (state.drawToken !== myToken || !root.isConnected) return;
         setCardCover(front, reel[i]);
         front.classList.remove("is-flip");
         void front.offsetWidth;
         front.classList.add("is-flip");
         await wait(delays[Math.min(i, delays.length - 1)]);
       }
+    } else if (tier === "lite") {
+      const reel = shuffled(list.filter((x) => x !== winner), Math.min(2, Math.max(1, list.length - 1)));
+      const delays = [58, 76];
+      for (let i = 0; i < reel.length; i++) {
+        if (state.drawToken !== myToken || !root.isConnected) return;
+        setCardCover(front, reel[i]);
+        await wait(delays[i] || 68);
+      }
     }
+
+    if (state.drawToken !== myToken || !root.isConnected) return;
     setCardCover(front, winner);
-    front.classList.remove("is-flip");
-    void front.offsetWidth;
-    front.classList.add("is-land");
+    front.classList.remove("is-flip", "is-land");
     root.classList.remove("is-drawing");
     root.classList.add("has-result");
     applyAmbient(root, cfg.getCover ? cfg.getCover(winner) : winner.cover, getTitle(winner));
@@ -223,7 +246,9 @@ function renderRandomPicker(host, cfg) {
     state.lastKey = getKey(winner);
     state.busy = false;
     paintResult(winner);
-    setTimeout(() => front.classList.remove("is-land"), 700);
+    if (tier !== "off") {
+      playRandomPickLanding({ root, deck, front, halo, info, winner, themeRoot, tier, celFx });
+    }
   }
 
   function paintResult(item) {

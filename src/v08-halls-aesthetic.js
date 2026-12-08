@@ -24,7 +24,7 @@ const HALLS_AESTHETIC_CSS = /* css */ `
 div.curator-desk-root,
 .curator-desk-root {
   container-type: inline-size;
-  container-name: curator-desk bmdesk;
+  container-name: curator-desk;
   color: var(--bm7-text, var(--text-normal));
   overflow-x: clip !important;
   overflow-y: visible !important;
@@ -41,14 +41,14 @@ div.curator-desk-root,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px 10px;
   flex-wrap: wrap;
-  padding: 6px 10px !important;
+  padding: 0 !important;
   margin-bottom: 14px !important;
-  border-radius: 12px !important;
-  background: var(--bm7-panel-bg, var(--background-secondary)) !important;
-  border: 1px solid var(--bm7-border, var(--background-modifier-border)) !important;
-  box-shadow: var(--bm7-shadow-sm, 0 1px 3px rgba(15, 23, 42, 0.04)) !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
 }
 
 .curator-workspace-mode-tabs {
@@ -1221,6 +1221,12 @@ a:hover .bm8-jump-cue {
   width: 0 !important;
   height: 0 !important;
 }
+/* 桌面端曲目单默认自然折行，杜绝中宽/半屏下字符被硬切且无滚动条提示 */
+body:not(.is-mobile) .curator-desk-root:not(.is-mobile-desk) .bm8-liner-rail {
+  flex-wrap: wrap !important;
+  overflow-x: visible !important;
+  row-gap: 4px !important;
+}
 .curator-voice-workspace button.bm8-liner-track,
 .bm8-liner-track {
   position: relative;
@@ -1279,7 +1285,7 @@ a:hover .bm8-jump-cue {
 
 .curator-voice-cards-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)) !important;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)) !important;
   gap: 14px !important;
 }
 
@@ -1787,10 +1793,7 @@ a:hover .bm8-jump-cue {
 /* ==========================================================================
    5. 全工作区多宽度容器自适应（双侧栏展开 / 单侧栏 / 窄屏 0 溢出兜底）
    ========================================================================== */
-@container bmdesk (max-width: 820px) {
-  .curator-workspace-mode-bar {
-    padding: 6px 8px !important;
-  }
+@container curator-desk (max-width: 820px) {
   .curator-workspace-mode-btn,
   .curator-workspace-tab {
     padding: 5px 8px !important;
@@ -1798,10 +1801,7 @@ a:hover .bm8-jump-cue {
   }
 }
 
-@container bmdesk (max-width: 560px) {
-  div.curator-desk-root .curator-workspace-mode-tabs {
-    grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
-  }
+@container curator-desk (max-width: 560px) {
   div.curator-desk-root .curator-workspace-mode-btn {
     min-height: 38px !important;
     height: 38px !important;
@@ -1821,11 +1821,11 @@ a:hover .bm8-jump-cue {
   }
   .curator-index-header-row,
   .curator-index-row {
-    grid-template-columns: 38px 44px minmax(140px, 1fr) 62px 92px 68px 88px !important;
+    grid-template-columns: 38px 44px minmax(110px, 1fr) 62px 84px 64px 80px !important;
   }
   .curator-char-cards-grid,
   .curator-voice-cards-grid {
-    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)) !important;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)) !important;
   }
 }
 
@@ -2269,7 +2269,7 @@ button.curator-char-queue-chip-remove:hover {
   line-height: 1.5;
 }
 
-@container bmhall (max-width: 600px) {
+@container bmhall (max-width: 620px) {
   .curator-illust-workspace > .curator-char-header,
   .curator-voice-workspace > .curator-char-header,
   .curator-char-header-bar,
@@ -2351,7 +2351,49 @@ button.curator-char-queue-chip-remove:hover {
   }
 }
 
-@media (max-width: 600px) {
+@container bmhall (max-width: 560px) {
+  body:not(.is-mobile) .curator-desk-root:not(.is-mobile-desk) .bm8-dossier-tabs {
+    display: flex !important;
+    flex-wrap: wrap !important;
+    overflow-x: visible !important;
+    gap: 4px !important;
+    padding: 4px !important;
+  }
+  body:not(.is-mobile) .curator-desk-root:not(.is-mobile-desk) .bm8-dossier-tab {
+    clip-path: none !important;
+    border-radius: 7px !important;
+  }
+  body:not(.is-mobile) .curator-desk-root:not(.is-mobile-desk) .bm8-voice-filter-strip {
+    flex-direction: column !important;
+    align-items: stretch !important;
+    gap: 6px !important;
+    padding: 8px 10px !important;
+  }
+  body:not(.is-mobile) .curator-desk-root:not(.is-mobile-desk) .bm8-voice-filter-strip .bm8-liner-head {
+    border-right: none !important;
+    padding-right: 0 !important;
+    padding-bottom: 4px !important;
+    border-bottom: 1px solid var(--bm7-border, rgba(127, 127, 127, 0.22));
+  }
+  body:not(.is-mobile) .curator-desk-root:not(.is-mobile-desk) .bm8-liner-rail {
+    flex-wrap: wrap !important;
+    overflow-x: visible !important;
+    gap: 4px !important;
+  }
+  body:not(.is-mobile) .curator-desk-root:not(.is-mobile-desk) .bm8-liner-rail .bm8-liner-track {
+    max-width: 100% !important;
+    min-width: 0 !important;
+    flex-shrink: 1 !important;
+    justify-content: flex-start !important;
+    text-align: left !important;
+    white-space: normal !important;
+    height: auto !important;
+    min-height: 28px !important;
+    padding: 4px 9px !important;
+  }
+}
+
+@container curator-desk (max-width: 640px) {
   .curator-index-header-row .col-season,
   .curator-index-header-row .col-bgmscore,
   .curator-index-header-row .col-idx,

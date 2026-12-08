@@ -18,6 +18,10 @@ function getV07Styles() {
     if (MOTION_AND_LENS_CSS) parts.push(MOTION_AND_LENS_CSS);
   } catch (_) {}
   try {
+    const { SECTION_CHOREO_CSS } = require("./v08-section-choreography.js");
+    if (SECTION_CHOREO_CSS) parts.push(SECTION_CHOREO_CSS);
+  } catch (_) {}
+  try {
     parts.push(require("./v07-styles-game.js"));
   } catch (_) {}
   try {
@@ -31,6 +35,10 @@ function getV07Styles() {
   try {
     const { LOCAL_MEDIA_LINKER_CSS } = require("./local-media-linker-modal.js");
     if (LOCAL_MEDIA_LINKER_CSS) parts.push(LOCAL_MEDIA_LINKER_CSS);
+  } catch (_) {}
+  try {
+    const { getInstantWatchStyles } = require("./instant-watch-router-service.js");
+    if (typeof getInstantWatchStyles === "function") parts.push(getInstantWatchStyles());
   } catch (_) {}
   return parts.join("\n");
 }

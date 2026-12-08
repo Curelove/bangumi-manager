@@ -30,6 +30,7 @@ const bangumiApi = require("./bangumi-api.js");
 const noteManager = require("./note-manager.js");
 const rewatchHistoryService = require("./rewatch-history-service.js");
 const nasMediaBridgeService = require("./nas-media-bridge-service.js");
+const instantWatchRouter = require("./instant-watch-router-service.js");
 let _cachedCapsuleSvc = null;
 function getDesktopCapsuleService() {
   if (isMobileEnv()) return null;
@@ -63,7 +64,13 @@ function getAppearance(plugin) {
 async function saveAppearance(plugin, next) {
   if (!plugin || !plugin.settings) return;
   const norm = normalizeAppearance(next);
-  plugin.settings.archiveAppearance = norm;
+  const target =
+    plugin.settings.archiveAppearance &&
+    typeof plugin.settings.archiveAppearance === "object" &&
+    !Array.isArray(plugin.settings.archiveAppearance)
+      ? plugin.settings.archiveAppearance
+      : (plugin.settings.archiveAppearance = {});
+  Object.assign(target, norm);
   plugin.settings.archiveVisualTheme = norm.theme === "follow" ? "obsidian" : norm.theme;
   plugin.settings.archiveDynamicThemeMotion = norm.motion !== false;
   await plugin.saveSettings();
@@ -340,6 +347,15 @@ function createAnimeStageContext(plugin, items, deskRuntime = {}) {
       ? seasonalRadarService.getCurrentYearAndSeason()
       : { year: new Date().getFullYear(), seasonMonth: "10", seasonLabel: "10月新番" };
 
+  if (plugin && !plugin._bm11StageWarmupTriggered) {
+    plugin._bm11StageWarmupTriggered = true;
+    instantWatchRouter.warmupOnairMapInBackground(plugin, () => {
+      if (typeof deskRuntime.refreshStage === "function" && !plugin.unloaded) {
+        deskRuntime.refreshStage();
+      }
+    });
+  }
+
   return {
     items,
     events,
@@ -359,6 +375,7 @@ function createAnimeStageContext(plugin, items, deskRuntime = {}) {
     getRewatchBadge: (it) => rewatchHistoryService.getRewatchBadgeText(it),
     isNasEnabled: () => nasMediaBridgeService.isNasBridgeEnabled(plugin),
     resolveNasEpisode: (it, epNum) => nasMediaBridgeService.resolveNasEpisodeForAnime(plugin, it, epNum),
+    peekWatchAction: (it, epNum) => instantWatchRouter.peekBestWatchAction(plugin, it, epNum),
     getAutoFollow: (it) =>
       animeDownloadService && typeof animeDownloadService.getAnimeAutoFollowState === "function"
         ? animeDownloadService.getAnimeAutoFollowState(plugin, it)
@@ -443,22 +460,38 @@ function createAnimeStageContext(plugin, items, deskRuntime = {}) {
         if (reviewStudioService && typeof reviewStudioService.launchVideoAtEpisodeAndTimestamp === "function") {
           const res = await reviewStudioService.launchVideoAtEpisodeAndTimestamp(plugin, it, {
             episode: targetEp,
-            timestamp: tsParam
+            timestamp: tsParam,
+            forceDrawer: Boolean(playOpts && playOpts.forceDrawer),
+            triggerBtn: playOpts && playOpts.triggerBtn ? playOpts.triggerBtn : null,
+            sourceRoot: playOpts && playOpts.sourceRoot ? playOpts.sourceRoot : null,
+            onPreferenceChanged: () => {
+              if (typeof deskRuntime.refreshStage === "function") deskRuntime.refreshStage();
+            }
           });
-          if (res && res.ok) return;
+          if (res && (res.ok || res.el)) return res;
         }
         const f = local && local.nextEpisodeFile;
         const p = f && (f.path || f);
         if (p) {
           const ok = await openLocalPathSafely(p);
-          if (ok) return;
+          if (ok) return { ok: true };
         }
-        const resolved = localMediaIndexService.resolveAnimeLocalMedia(plugin, it);
-        const miss = (resolved?.missingItems || []).find((m) => Number(m.episode) === targetEp) || resolved?.missingItems?.[0];
-        if (miss) {
-          localMediaIndexService.notifyMissingEpisodeWithRecovery(plugin, it, targetEp, miss, items);
-        }
+        return { ok: false };
       },
+      openWatchSources: (it, epNum, opts = {}) =>
+        instantWatchRouter.openWatchSourceDrawer(
+          plugin,
+          it,
+          Object.assign(
+            {
+              episode: epNum,
+              onPreferenceChanged: () => {
+                if (typeof deskRuntime.refreshStage === "function") deskRuntime.refreshStage();
+              }
+            },
+            opts || {}
+          )
+        ),
       openWeb: (it, url) => openExternal(url),
       openNote: (it) => {
         if (it && it.isSamplePreviewItem && !it.file) {
@@ -643,7 +676,7 @@ function createAnimeStageContext(plugin, items, deskRuntime = {}) {
         }
       },
       playNas: (it, epNum, resolved) =>
-        nasMediaBridgeService.launchNasEpisodeStream(plugin, it, epNum, { resolved }),
+        instantWatchRouter.executeWatchTarget(plugin, it, { kind: "cloud", resolved }, { episode: epNum }),
       openCatalog: (query, statusFilter) => {
         if (typeof deskRuntime.switchWorkspaceMode === "function") {
           const navOpts = { scrollToWorkspace: true };

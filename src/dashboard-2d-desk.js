@@ -1,5 +1,10 @@
 const { Notice, Menu } = require("obsidian");
-const { tryRequireNode, isMobileEnv, isDesktopNodeAvailable } = require("./platform-env.js");
+const {
+  tryRequireNode,
+  isMobileEnv,
+  isDesktopNodeAvailable,
+  openExternalUrlInSystemBrowser
+} = require("./platform-env.js");
 const { setSamplePreviewActive } = require("./onboarding-sample-service.js");
 const { openLocalPathSafely, inspectLocalFolder, matchesTagOrMetaQuery } = require("./note-utils.js");
 const roxyMascotService = require("./roxy-mascot-service.js");
@@ -15,6 +20,247 @@ const v07Themes = require("./v07-themes.js");
 const v07Stage = require("./v07-anime-stage.js");
 const v07Adapters = require("./v07-adapters.js");
 const v07Styles = require("./v07-styles.js");
+const instantWatchRouter = require("./instant-watch-router-service.js");
+const nasBridgeService = require("./nas-media-bridge-service.js");
+
+/**
+ * 实时判定外侧直露按钮当前是否在界面中可见（用于顶栏与「更多」菜单动态互斥去重）。
+ */
+function isExposedActionVisible(el) {
+  if (!el || el.isConnected === false) return false;
+  if (el.dataset && el.dataset.topOverflowHidden === "1") return false;
+  try {
+    const win = el.ownerDocument?.defaultView || (typeof window !== "undefined" ? window : null);
+    if (win && typeof win.getComputedStyle === "function") {
+      const cs = win.getComputedStyle(el);
+      if (!cs || cs.display === "none" || cs.visibility === "hidden" || Number(cs.opacity) === 0) {
+        return false;
+      }
+    }
+    if (typeof el.getBoundingClientRect === "function") {
+      const r = el.getBoundingClientRect();
+      if (!r || r.width <= 0.5 || r.height <= 0.5) return false;
+    }
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+const DEFAULT_TOPBAR_PRIORITY_METRICS = {
+  padXNormal: 32,
+  padXCompact6: 20,
+  padXCompact7: 16,
+  brandFullWidth: 148,
+  brandCompact6Width: 102,
+  brandCompact7Width: 84,
+  appearanceFull: 98,
+  appearanceShort: 64,
+  appearanceShort6: 60,
+  appearanceIcon: 30,
+  refreshFull: 68,
+  refreshCompact: 32,
+  refreshCompact7: 30,
+  reset: 0,
+  viewSwitch: 0,
+  linker: 0,
+  sync: 0,
+  enter3DFull: 86,
+  enter3DCompact6: 82,
+  enter3DCompact7: 74,
+  moreFull: 68,
+  moreCompact: 32,
+  moreCompact7: 30,
+  rowGapNormal: 14,
+  rowGapCompact6: 8,
+  rowGapCompact7: 6,
+  btnGapNormal: 6,
+  btnGap6: 5,
+  btnGap7: 4,
+  safetyBuffer: 8
+};
+
+function normalizeTopbarPriorityMetrics(raw = {}) {
+  const num = (key, fallbackKey) => {
+    const v = Number(raw[key]);
+    if (Number.isFinite(v) && v >= 0) return v;
+    if (fallbackKey) {
+      const fb = Number(raw[fallbackKey]);
+      if (Number.isFinite(fb) && fb >= 0) return fb;
+    }
+    return DEFAULT_TOPBAR_PRIORITY_METRICS[key];
+  };
+  return {
+    padXNormal: num("padXNormal"),
+    padXCompact6: num("padXCompact6", "padXCompact"),
+    padXCompact7: num("padXCompact7", "padXCompact"),
+    brandFullWidth: num("brandFullWidth"),
+    brandCompact6Width: num("brandCompact6Width"),
+    brandCompact7Width: num("brandCompact7Width"),
+    appearanceFull: num("appearanceFull"),
+    appearanceShort: num("appearanceShort"),
+    appearanceShort6: num("appearanceShort6"),
+    appearanceIcon: num("appearanceIcon"),
+    refreshFull: num("refreshFull"),
+    refreshCompact: num("refreshCompact"),
+    refreshCompact7: num("refreshCompact7", "refreshCompact"),
+    reset: num("reset"),
+    viewSwitch: num("viewSwitch"),
+    linker: num("linker"),
+    sync: num("sync"),
+    enter3DFull: num("enter3DFull"),
+    enter3DCompact6: num("enter3DCompact6"),
+    enter3DCompact7: num("enter3DCompact7"),
+    moreFull: num("moreFull"),
+    moreCompact: num("moreCompact"),
+    moreCompact7: num("moreCompact7", "moreCompact"),
+    rowGapNormal: num("rowGapNormal"),
+    rowGapCompact6: num("rowGapCompact6", "rowGapCompact"),
+    rowGapCompact7: num("rowGapCompact7", "rowGapCompact"),
+    btnGapNormal: num("btnGapNormal"),
+    btnGap6: num("btnGap6"),
+    btnGap7: num("btnGap7"),
+    safetyBuffer: num("safetyBuffer")
+  };
+}
+
+/**
+ * 纯函数：返回指定 Priority+ 收纳等级下，各可选顶栏按钮是否已隐藏并移交「更多」菜单。
+ */
+function getTopbarOverflowHiddenMap(level) {
+  const lv = Number(level) || 0;
+  return {
+    resetLayout: lv >= 2,
+    viewSwitch: lv >= 3,
+    localMediaLinker: lv >= 4,
+    bangumiSync: lv >= 5
+  };
+}
+
+/**
+ * 纯函数：计算顶栏在指定 Priority+ 等级下保持单行不折行所需的最小容器宽度（含水平内边距与防抖余量）。
+ * 等级说明：
+ * 0 全展开 | 1 紧凑标签/图标（零隐藏） | 2 收纳恢复默认布局 | 3 收纳切换视图 | 4 收纳本地视频 | 5 收纳 Bangumi 同步
+ * 6 隐副标保「外观」文字单行 | 7 外观转纯图标单行（340px 侧栏依然单行零跳变） | 8 极限窄栏紧凑双行兜底
+ */
+function calcTopbarRequiredWidth(level, rawMetrics = {}) {
+  const lv = Math.max(0, Math.min(7, Number(level) || 0));
+  const m = normalizeTopbarPriorityMetrics(rawMetrics);
+  const padX = lv >= 7 ? m.padXCompact7 : lv === 6 ? m.padXCompact6 : m.padXNormal;
+  const brandW = lv >= 7 ? m.brandCompact7Width : lv === 6 ? m.brandCompact6Width : m.brandFullWidth;
+  const rowGap = lv >= 7 ? m.rowGapCompact7 : lv === 6 ? m.rowGapCompact6 : m.rowGapNormal;
+  const btnGap = lv >= 7 ? m.btnGap7 : lv === 6 ? m.btnGap6 : m.btnGapNormal;
+  const appearanceW =
+    lv === 0 ? m.appearanceFull : lv >= 7 ? m.appearanceIcon : lv === 6 ? m.appearanceShort6 : m.appearanceShort;
+  const refreshW = lv === 0 ? m.refreshFull : lv >= 7 ? m.refreshCompact7 : m.refreshCompact;
+  const moreW = lv === 0 ? m.moreFull : lv >= 7 ? m.moreCompact7 : m.moreCompact;
+  const enter3DW = lv >= 7 ? m.enter3DCompact7 : lv === 6 ? m.enter3DCompact6 : m.enter3DFull;
+  const buf = lv >= 7 ? Math.min(m.safetyBuffer, 4) : m.safetyBuffer;
+  const hidden = getTopbarOverflowHiddenMap(lv);
+  const widths = [
+    appearanceW,
+    refreshW,
+    hidden.resetLayout ? 0 : m.reset,
+    hidden.viewSwitch ? 0 : m.viewSwitch,
+    hidden.localMediaLinker ? 0 : m.linker,
+    hidden.bangumiSync ? 0 : m.sync,
+    enter3DW,
+    moreW
+  ].filter((w) => w > 0);
+  const actionsW = widths.reduce((sum, w) => sum + w, 0) + Math.max(0, widths.length - 1) * btnGap;
+  return Math.ceil(padX + brandW + rowGap + actionsW + buf);
+}
+
+/**
+ * 纯函数：依据当前顶栏可用宽度与自然尺寸表计算最优 Priority+ 等级，带回滞防边界抖动。
+ */
+function computeTopbarPriorityLevel(topbarBoxWidth, rawMetrics = {}, opts = {}) {
+  const w = Number(topbarBoxWidth);
+  if (!Number.isFinite(w) || w <= 0) return opts.isMobile ? 6 : 0;
+  const m = normalizeTopbarPriorityMetrics(rawMetrics);
+  const prev = Number.isInteger(opts.prevLevel) ? Math.max(0, Math.min(8, opts.prevLevel)) : null;
+  const hysteresis = Number.isFinite(opts.hysteresisPx) ? Math.max(0, opts.hysteresisPx) : 6;
+  const candidates = opts.isMobile ? [6, 7, 8] : [0, 1, 2, 3, 4, 5, 6, 7, 8];
+  for (const lv of candidates) {
+    if (lv === 8) return 8;
+    const need = calcTopbarRequiredWidth(lv, m);
+    const pad = prev !== null && lv < prev ? hysteresis : 0;
+    if (w >= need + pad) return lv;
+  }
+  return 8;
+}
+
+/**
+ * 纯函数：计算「更多」菜单应当展示的常驻扩展项（primary）与因窄屏收折动态接管项（overflow）。
+ * 凡当前视口下外侧已直露可见的功能，绝不重复出现在下拉菜单中。
+ */
+function buildDashboardMoreMenuPlan(ctx = {}) {
+  const vis = ctx.visibleOutside || {};
+  const primary = [];
+  const overflow = [];
+
+  if (ctx.hasPoster) {
+    primary.push({ key: "poster", label: "生成分享长图", icon: "image" });
+  }
+  if (ctx.hasCrossHall) {
+    primary.push({ key: "crossHall", label: "浏览作品关联", icon: "wand" });
+  }
+  if (ctx.hasCloudConfig) {
+    primary.push({
+      key: "cloudConfig",
+      label: "私有云盘与在线源",
+      icon: "cloud",
+      meta: ctx.cloudConnectedLabel || "",
+      metaTone: ctx.cloudConnected ? "ok" : ""
+    });
+  }
+  if (ctx.hasBangumiSync && !ctx.hasBgmPat && !vis.bangumiSync) {
+    primary.push({
+      key: "bangumiSync",
+      label: "Bangumi 账号双向同步",
+      icon: "bookOpen",
+      meta: "可选"
+    });
+  }
+
+  if (ctx.hasBangumiSync && ctx.hasBgmPat && !vis.bangumiSync) {
+    overflow.push({
+      key: "bangumiSync",
+      label: "Bangumi 账号双向同步",
+      icon: "bookOpen"
+    });
+  }
+  if (ctx.hasLocalMediaLinker && !vis.localMediaLinker) {
+    overflow.push({
+      key: "localMediaLinker",
+      label: "本地视频关联",
+      icon: "film"
+    });
+  }
+  if (!vis.reorderTabs) {
+    overflow.push({
+      key: "reorderTabs",
+      label: ctx.isReordering ? "完成展区标签排序" : "调整展区标签顺序",
+      icon: "grip"
+    });
+  }
+  if (!vis.viewSwitch) {
+    overflow.push({
+      key: "viewSwitch",
+      label: ctx.isMarkdown ? "打开番剧档案馆视图" : "打开 Markdown 版快照",
+      icon: ctx.isMarkdown ? "grid" : "note"
+    });
+  }
+  if (!vis.resetLayout) {
+    overflow.push({
+      key: "resetLayout",
+      label: "恢复默认布局",
+      icon: "reset"
+    });
+  }
+
+  return { primary, overflow };
+}
 const {
   animateWorkspaceGlide,
   transitionRoxyWorkspacePane,
@@ -1852,7 +2098,7 @@ function renderDeskCard(plugin, parent, item, state, helpers, cardOpts = {}) {
     const nextEpNum = localResult.nextEpisodeNumber || (watched + 1);
     const playBtn = actionsRow.createEl("button", {
       cls: "curator-action-link is-primary",
-      text: `▶ 播放第${nextEpNum}话`
+      text: `播放第${nextEpNum}话`
     });
     playBtn.title = `使用配置的本地视频播放器打开第 ${nextEpNum} 话`;
     playBtn.onclick = async (e) => {
@@ -1860,7 +2106,26 @@ function renderDeskCard(plugin, parent, item, state, helpers, cardOpts = {}) {
       e.stopPropagation();
       await reviewStudioService.launchVideoAtEpisodeAndTimestamp(plugin, item, {
         episode: nextEpNum,
-        timestamp: ""
+        timestamp: "",
+        triggerBtn: playBtn,
+        sourceRoot: actionsRow.closest(".bm7-root")
+      });
+    };
+  } else if (total <= 0 || watched < total) {
+    const watchAct = instantWatchRouter.peekBestWatchAction(plugin, item, nextEp);
+    const onlineBtn = actionsRow.createEl("button", {
+      cls: "curator-action-link is-primary",
+      text: watchAct?.label || `在线看第${nextEp}集`
+    });
+    onlineBtn.title = "在线播放或切换观看来源（右键/换源）";
+    onlineBtn.onclick = async (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      await reviewStudioService.launchVideoAtEpisodeAndTimestamp(plugin, item, {
+        episode: nextEp,
+        timestamp: "",
+        triggerBtn: onlineBtn,
+        sourceRoot: actionsRow.closest(".bm7-root")
       });
     };
   }
@@ -2379,7 +2644,8 @@ function refreshItemLocalInspectCache(item, opts = {}) {
 }
 
 /**
- * 构建「全部番剧」卡片底栏主按钮：本地有下一集可播时显示「播第 X 集」，否则显示「随记」
+ * 构建「全部番剧」卡片底栏主按钮：本地有下一集可播时显示「播第 X 集」，
+ * 若「在看」且移动端或命中明确在线/云端直跳源时显示紧凑「看第 X 集」，否则显示「随记」
  */
 function createGalleryPrimaryQuietButton(plugin, item, docRef) {
   const doc = docRef || (typeof document !== "undefined" ? document : null);
@@ -2388,6 +2654,7 @@ function createGalleryPrimaryQuietButton(plugin, item, docRef) {
   btn.dataset.galleryPrimaryAction = "1";
 
   const watched = Number(item?.watchedEpisodes) || 0;
+  const totalNum = Number(item?.totalEpisodes) || 0;
   const reviewCount = Array.isArray(item?.reviews) ? item.reviews.length : 0;
 
   if (isDesktopNodeAvailable() && item && !item.isSamplePreviewItem && item.downloadPath && item.downloadPath !== "无") {
@@ -2405,7 +2672,33 @@ function createGalleryPrimaryQuietButton(plugin, item, docRef) {
         const epToPlay = Number(btn.dataset.playEp) || nextEpNum;
         await reviewStudioService.launchVideoAtEpisodeAndTimestamp(plugin, item, {
           episode: epToPlay,
-          timestamp: ""
+          timestamp: "",
+          triggerBtn: btn,
+          sourceRoot: btn.closest(".bm7-root")
+        });
+      };
+      return btn;
+    }
+  }
+
+  if (item && !item.isSamplePreviewItem && item.state === "在看" && (totalNum <= 0 || watched < totalNum)) {
+    const nextEpNum = watched + 1;
+    const watchAct = instantWatchRouter.peekBestWatchAction(plugin, item, nextEpNum);
+    if (watchAct && (watchAct.canDirectLaunch || isMobileEnv())) {
+      btn.className = "curator-gallery-quiet-link is-play";
+      btn.textContent = `看第 ${nextEpNum} 集`;
+      btn.title = `${watchAct.label || `观看第 ${nextEpNum} 集`}（长按或右键可换源）`;
+      btn.dataset.galleryAction = "play-next";
+      btn.dataset.playEp = String(nextEpNum);
+      btn.onclick = async (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const epToPlay = Number(btn.dataset.playEp) || nextEpNum;
+        await reviewStudioService.launchVideoAtEpisodeAndTimestamp(plugin, item, {
+          episode: epToPlay,
+          timestamp: "",
+          triggerBtn: btn,
+          sourceRoot: btn.closest(".bm7-root")
         });
       };
       return btn;
@@ -5884,6 +6177,13 @@ async function renderCuratorDesk(plugin, container, options = {}, helpers = {}) 
   state.items = items;
   state.fullRenderCount = (state.fullRenderCount || 0) + 1;
 
+  if (typeof container._cleanupTopbarPriority === "function") {
+    try {
+      container._cleanupTopbarPriority();
+    } catch (_) {}
+    container._cleanupTopbarPriority = null;
+  }
+
   container.empty();
   container.addClass("curator-desk-root");
   v07Themes.applyTheme(container, v07Adapters.getAppearance(plugin));
@@ -5895,6 +6195,7 @@ async function renderCuratorDesk(plugin, container, options = {}, helpers = {}) 
 
   // ==================== 1. 统一单一顶栏 (.curator-desk-topbar) ====================
   const topbar = container.createDiv("curator-desk-topbar");
+  topbar.dataset.topbarPriority = "1";
 
   const topRow1 = topbar.createDiv("curator-topbar-row1");
   const brandCol = topRow1.createDiv("curator-brand-col");
@@ -5908,13 +6209,13 @@ async function renderCuratorDesk(plugin, container, options = {}, helpers = {}) 
     text: "番剧档案馆"
   });
 
-  // 紧凑核心馆藏摘要（0 部新馆态收起全 0 废胶囊，改为柔和开馆提示；有馆藏时点击任意胶囊滑出统计画像抽屉）
+  // 紧凑核心馆藏摘要（0 部新馆态收起全 0 废胶囊，改为柔和开馆提示；独立置于 topRow1 下方，避免顶栏第一行折行跳变）
   const isZeroAnimeOnboarding = items.length === 0;
   const isSampleMode = items.length > 0 && items.some((it) => Boolean(it?.isSamplePreviewItem));
   const metrics = computeDeskMetrics(items);
 
   if (isZeroAnimeOnboarding) {
-    const summaryStrip = topRow1.createDiv("curator-summary-strip");
+    const summaryStrip = topbar.createDiv("curator-summary-strip");
     const onboardingPill = summaryStrip.createDiv("curator-summary-pill is-onboarding-pill");
     onboardingPill.dataset.ui = "onboarding-summary-pill";
     onboardingPill.appendChild(v07Core.icon("sparkles"));
@@ -5924,9 +6225,10 @@ async function renderCuratorDesk(plugin, container, options = {}, helpers = {}) 
     });
   }
 
-  // 顶栏右侧主操作按钮组（桌面端全展开；移动端精简为单行：外观 / 刷新 / 3D展厅 / ··· 菜单）
+  // 顶栏右侧主操作按钮组（桌面端由 Priority+ 引擎随容器宽度实时单行调度；移动端精简为单行：外观 / 刷新 / 3D展厅 / ··· 菜单）
   const isMobileTopbar = isMobileEnv();
   const actionsCol = topRow1.createDiv("curator-topbar-actions");
+  let syncTopbarPriorityRef = null;
 
   const appearanceBtn = actionsCol.createEl("button", {
     cls: "curator-top-btn is-subtle"
@@ -5937,10 +6239,21 @@ async function renderCuratorDesk(plugin, container, options = {}, helpers = {}) 
       : typeof v07Themes.formatAppearanceButtonLabel === "function"
       ? v07Themes.formatAppearanceButtonLabel(appState)
       : "外观";
-    v07Core.setBtnIconLabel(appearanceBtn, "palette", label);
+    v07Core.clear(appearanceBtn);
+    appearanceBtn.appendChild(v07Core.icon("palette", 15));
+    if (isMobileTopbar || label === "外观") {
+      appearanceBtn.createSpan({ text: label });
+    } else {
+      appearanceBtn.createSpan({ cls: "curator-top-btn-label-full", text: label });
+      appearanceBtn.createSpan({ cls: "curator-top-btn-label-short", text: "外观" });
+    }
+    if (typeof syncTopbarPriorityRef === "function") {
+      syncTopbarPriorityRef({ forceMeasure: true, ignoreHysteresis: true });
+    }
   };
   syncAppearanceBtnLabel(v07Adapters.getAppearance(plugin));
   appearanceBtn.dataset.ui = "appearance-picker-btn";
+  appearanceBtn.setAttribute("aria-label", "切换档案馆外观与动态开关");
   appearanceBtn.title = "切换档案馆外观与动态开关（跟随 Obsidian / 暖色纸本 / 封面柔光 / 夜间影院 / 洛琪希手记 / 晴空画集）";
   appearanceBtn.onclick = (ev) => {
     ev.preventDefault();
@@ -5995,7 +6308,7 @@ async function renderCuratorDesk(plugin, container, options = {}, helpers = {}) 
   };
 
   const refreshBtn = actionsCol.createEl("button", {
-    cls: "curator-top-btn is-subtle"
+    cls: "curator-top-btn is-subtle is-top-compact-icon"
   });
   v07Core.setBtnIconLabel(refreshBtn, "refresh", isMobileTopbar ? "" : "刷新");
   refreshBtn.title = "刷新番剧档案馆";
@@ -6034,27 +6347,32 @@ async function renderCuratorDesk(plugin, container, options = {}, helpers = {}) 
     await plugin.resetScoreDashboardLayout(container, options);
   };
 
+  let resetBtn = null;
+  let viewSwitchBtn = null;
   if (!isMobileTopbar) {
-    const resetBtn = actionsCol.createEl("button", {
-      cls: "curator-top-btn is-subtle",
+    resetBtn = actionsCol.createEl("button", {
+      cls: "curator-top-btn is-subtle is-top-hide-md",
       text: "恢复默认布局"
     });
+    resetBtn.dataset.topAction = "reset-layout";
     resetBtn.onclick = handleResetLayout;
 
     if (isMarkdown) {
-      const openViewBtn = actionsCol.createEl("button", {
-        cls: "curator-top-btn",
+      viewSwitchBtn = actionsCol.createEl("button", {
+        cls: "curator-top-btn is-top-hide-md",
         text: "打开番剧档案馆"
       });
-      openViewBtn.onclick = async () => {
+      viewSwitchBtn.dataset.topAction = "view-switch";
+      viewSwitchBtn.onclick = async () => {
         await plugin.openScoreDashboardView();
       };
     } else {
-      const mdBtn = actionsCol.createEl("button", {
-        cls: "curator-top-btn is-subtle",
+      viewSwitchBtn = actionsCol.createEl("button", {
+        cls: "curator-top-btn is-subtle is-top-hide-md",
         text: "打开 Markdown 版"
       });
-      mdBtn.onclick = async () => {
+      viewSwitchBtn.dataset.topAction = "view-switch";
+      viewSwitchBtn.onclick = async () => {
         await plugin.openScoreDashboard();
       };
     }
@@ -6066,9 +6384,10 @@ async function renderCuratorDesk(plugin, container, options = {}, helpers = {}) 
     const syncSvc = require("./bangumi-sync-service.js");
     hasBgmPatForTopbar = Boolean(syncSvc && syncSvc.hasConfiguredBangumiToken(plugin));
   } catch (_) {}
+  let syncBtn = null;
   if (!isMobileTopbar && hasBgmPatForTopbar && typeof plugin?.openBangumiSyncReconcileModal === "function") {
-    const syncBtn = actionsCol.createEl("button", {
-      cls: "curator-top-btn"
+    syncBtn = actionsCol.createEl("button", {
+      cls: "curator-top-btn is-top-hide-sm"
     });
     v07Core.setBtnIconLabel(syncBtn, "bookOpen", "Bangumi 同步");
     syncBtn.title = "打开「Bangumi 账号双向同步」，核对或将本地进度、状态和评分写回 Bangumi 账号";
@@ -6080,9 +6399,10 @@ async function renderCuratorDesk(plugin, container, options = {}, helpers = {}) 
   }
 
   // 本地视频关联入口按钮（仅桌面端显示）
+  let linkerBtn = null;
   if (!isMobileTopbar && isDesktopNodeAvailable() && typeof plugin?.openLocalMediaLinkerModal === "function") {
-    const linkerBtn = actionsCol.createEl("button", {
-      cls: "curator-top-btn"
+    linkerBtn = actionsCol.createEl("button", {
+      cls: "curator-top-btn is-top-hide-sm"
     });
     v07Core.setBtnIconLabel(linkerBtn, "film", "本地视频");
     linkerBtn.title = "打开「本地视频关联」工作台（浏览电脑文件夹、暂存整理、拖拽关联或按集指定，不移动原文件）";
@@ -6127,14 +6447,14 @@ async function renderCuratorDesk(plugin, container, options = {}, helpers = {}) 
     options.bindToggle3DBtn(enter3DBtn);
   }
 
-  // 桌面端与移动端统一保留「更多（…）」常驻入口，确保关闭版本提示后仍可一键找到分享长图、作品关联与 Bangumi 双向同步
+  // 桌面端与移动端统一保留「更多（…）」常驻入口：按当前面板宽度实时互斥去重，只收纳当前外侧不可见的工具与常驻扩展项
   {
     const moreBtn = actionsCol.createEl("button", {
-      cls: `curator-top-btn is-subtle ${isMobileTopbar ? "is-mobile-more-btn" : "is-desktop-more-btn"}`.trim(),
+      cls: `curator-top-btn is-subtle is-top-compact-icon ${isMobileTopbar ? "is-mobile-more-btn" : "is-desktop-more-btn"}`.trim(),
       attr: {
         type: "button",
         "aria-label": "更多功能",
-        title: "更多功能：生成分享长图、浏览作品关联、Bangumi 账号双向同步"
+        title: "更多功能与窄屏收纳工具"
       }
     });
     moreBtn.dataset.topAction = "dashboard-more-tools";
@@ -6145,59 +6465,346 @@ async function renderCuratorDesk(plugin, container, options = {}, helpers = {}) 
     moreBtn.onclick = (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
-      v07Core.popover(
+      let resizeObserver = null;
+      let initObservedWidth = null;
+      let popHandle = null;
+      const cleanupResizeWatch = () => {
+        if (resizeObserver) {
+          try { resizeObserver.disconnect(); } catch (_) {}
+          resizeObserver = null;
+        }
+        if (typeof window !== "undefined") {
+          window.removeEventListener("resize", onWinResize);
+        }
+      };
+      const onWinResize = () => {
+        if (popHandle && typeof popHandle.close === "function") popHandle.close();
+      };
+
+      popHandle = v07Core.popover(
         moreBtn,
         (box, close) => {
-          const addItem = (label, iconName, fn, cls = "") => {
+          if (typeof syncTopbarPriorityRef === "function") syncTopbarPriorityRef();
+          const tabsEl = container.querySelector(".curator-workspace-mode-tabs");
+          const reorderBtnEl = container.querySelector(".curator-workspace-quick-ribbon .is-reorder-tabs-btn");
+          const isReordering = Boolean(tabsEl && tabsEl.classList.contains("is-reorder-mode"));
+          const cloudEnabledNow = Boolean(nasBridgeService && nasBridgeService.isNasBridgeEnabled(plugin));
+          const nasCfgNow = nasBridgeService ? nasBridgeService.ensureNasBridgeSettings(plugin) : null;
+          const cloudLabel = cloudEnabledNow
+            ? `已连 ${nasBridgeService.getNasServerLabel(nasCfgNow?.serverType)}`
+            : "未连接";
+
+          let liveHasBgmPat = hasBgmPatForTopbar;
+          try {
+            const syncSvc = require("./bangumi-sync-service.js");
+            if (syncSvc && typeof syncSvc.hasConfiguredBangumiToken === "function") {
+              liveHasBgmPat = Boolean(syncSvc.hasConfiguredBangumiToken(plugin));
+            }
+          } catch (_) {}
+
+          const menuPlan = buildDashboardMoreMenuPlan({
+            hasPoster: typeof plugin?.openCurationPosterStudioModal === "function",
+            hasCrossHall: typeof plugin?.openCrossHallAtlasDrawer === "function",
+            hasCloudConfig: Boolean(instantWatchRouter && typeof instantWatchRouter.openCloudSourceConfigDrawer === "function"),
+            cloudConnected: cloudEnabledNow,
+            cloudConnectedLabel: cloudLabel,
+            hasBangumiSync: typeof plugin?.openBangumiSyncReconcileModal === "function",
+            hasBgmPat: liveHasBgmPat,
+            hasLocalMediaLinker: !isMobileTopbar && isDesktopNodeAvailable() && typeof plugin?.openLocalMediaLinkerModal === "function",
+            isMarkdown,
+            isReordering,
+            visibleOutside: {
+              bangumiSync: isExposedActionVisible(syncBtn),
+              localMediaLinker: isExposedActionVisible(linkerBtn),
+              reorderTabs: isExposedActionVisible(reorderBtnEl),
+              viewSwitch: isExposedActionVisible(viewSwitchBtn),
+              resetLayout: isExposedActionVisible(resetBtn)
+            }
+          });
+
+          const actionHandlers = {
+            poster: () => plugin.openCurationPosterStudioModal({ vaultAnimeItems: items }),
+            crossHall: () =>
+              plugin.openCrossHallAtlasDrawer(null, { vaultAnimeItems: items, callbacks: getWandCallbacks() }),
+            cloudConfig: () =>
+              instantWatchRouter.openCloudSourceConfigDrawer(plugin, {
+                sourceRoot: container,
+                onConfigChanged: () => {
+                  if (container._deskRuntime && typeof container._deskRuntime.refreshV07Stage === "function") {
+                    container._deskRuntime.refreshV07Stage();
+                  }
+                }
+              }),
+            bangumiSync: () => plugin.openBangumiSyncReconcileModal(),
+            localMediaLinker: () => plugin.openLocalMediaLinkerModal(null),
+            reorderTabs: () => {
+              if (tabsEl) tabsEl.classList.toggle("is-reorder-mode");
+              if (typeof renderQuickRibbon === "function") renderQuickRibbon({ preferCache: true });
+            },
+            viewSwitch: () => (isMarkdown ? plugin.openScoreDashboardView() : plugin.openScoreDashboard()),
+            resetLayout: handleResetLayout
+          };
+
+          const renderMenuItem = (entry) => {
             const btn = box.createEl("button", {
-              cls: `bm7-menu-item ${cls}`.trim(),
-              attr: { type: "button" }
+              cls: "bm7-menu-item",
+              attr: { type: "button", "data-more-key": entry.key }
             });
-            if (iconName) btn.appendChild(v07Core.icon(iconName, 15));
-            btn.createSpan({ text: label });
+            if (entry.icon) btn.appendChild(v07Core.icon(entry.icon, 15));
+            btn.createSpan({ cls: "bm7-menu-item-label", text: entry.label });
+            if (entry.meta) {
+              btn.createSpan({
+                cls: `bm7-menu-item-meta ${entry.metaTone === "ok" ? "is-ok" : ""}`.trim(),
+                text: entry.meta
+              });
+            }
             btn.onclick = async (e) => {
               e.preventDefault();
               e.stopPropagation();
               close();
-              await fn();
+              const fn = actionHandlers[entry.key];
+              if (typeof fn === "function") await fn();
             };
           };
-          if (typeof plugin?.openCurationPosterStudioModal === "function") {
-            addItem("生成分享长图", "image", () => plugin.openCurationPosterStudioModal({ vaultAnimeItems: items }));
+
+          menuPlan.primary.forEach(renderMenuItem);
+          if (menuPlan.primary.length > 0 && menuPlan.overflow.length > 0) {
+            box.createDiv({ cls: "bm7-menu-divider", attr: { role: "separator" } });
           }
-          if (typeof plugin?.openCrossHallAtlasDrawer === "function") {
-            addItem("浏览作品关联", "wand", () =>
-              plugin.openCrossHallAtlasDrawer(null, { vaultAnimeItems: items, callbacks: getWandCallbacks() })
-            );
-          }
-          if (typeof plugin?.openBangumiSyncReconcileModal === "function") {
-            addItem(
-              hasBgmPatForTopbar ? "Bangumi 账号双向同步" : "Bangumi 账号双向同步（可选开启）",
-              "bookOpen",
-              () => plugin.openBangumiSyncReconcileModal()
-            );
-          }
-          if (isMobileTopbar) {
-            const tabsEl = container.querySelector(".curator-workspace-mode-tabs");
-            const isReordering = Boolean(tabsEl && tabsEl.classList.contains("is-reorder-mode"));
-            addItem(
-              isReordering ? "完成展区标签排序" : "调整展区标签顺序",
-              "sliders",
-              () => {
-                if (tabsEl) tabsEl.classList.toggle("is-reorder-mode");
-              }
-            );
-            if (isMarkdown) {
-              addItem("打开番剧档案馆视图", "grid", () => plugin.openScoreDashboardView());
-            } else {
-              addItem("打开 Markdown 版快照", "book", () => plugin.openScoreDashboard());
-            }
-            addItem("恢复默认布局", "refresh", handleResetLayout);
-          }
+          menuPlan.overflow.forEach(renderMenuItem);
         },
-        { width: 248, alignRight: true, title: "档案馆更多功能" }
+        { width: 266, alignRight: true, title: "档案馆更多功能", onClose: cleanupResizeWatch }
       );
+
+      if (typeof window !== "undefined") {
+        window.addEventListener("resize", onWinResize);
+      }
+      if (typeof ResizeObserver === "function" && container) {
+        try {
+          resizeObserver = new ResizeObserver((entries) => {
+            const w = entries[0]?.contentRect?.width || 0;
+            if (initObservedWidth === null) {
+              initObservedWidth = w;
+              return;
+            }
+            if (Math.abs(w - initObservedWidth) > 8 && popHandle && typeof popHandle.close === "function") {
+              popHandle.close();
+            }
+          });
+          resizeObserver.observe(container);
+        } catch (_) {}
+      }
     };
+  }
+
+  // Priority+ 顶栏单行自适应防跳变调度器：按真实渲染尺寸动态逐级收纳按钮进「更多」，杜绝侧栏拖动时的顶栏折行与高度跳变
+  {
+    const moreBtnEl = actionsCol.querySelector('[data-top-action="dashboard-more-tools"]');
+    const optionalBtns = {
+      resetLayout: resetBtn,
+      viewSwitch: viewSwitchBtn,
+      localMediaLinker: linkerBtn,
+      bangumiSync: syncBtn
+    };
+    let topbarRo = null;
+    let rafHandle = 0;
+    let metricsMeasured = false;
+    let currentLevel = null;
+    let cachedMetrics = normalizeTopbarPriorityMetrics({
+      reset: resetBtn ? 102 : 0,
+      viewSwitch: viewSwitchBtn ? 126 : 0,
+      linker: linkerBtn ? 90 : 0,
+      sync: syncBtn ? 116 : 0
+    });
+
+    const readWidth = (el) => {
+      if (!el || el.isConnected === false) return 0;
+      const r = typeof el.getBoundingClientRect === "function" ? el.getBoundingClientRect() : null;
+      return r && Number.isFinite(r.width) ? r.width : 0;
+    };
+    const readPadX = () => {
+      try {
+        const win = topbar.ownerDocument?.defaultView || (typeof window !== "undefined" ? window : null);
+        if (!win || typeof win.getComputedStyle !== "function") return 0;
+        const cs = win.getComputedStyle(topbar);
+        return (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+      } catch (_) {
+        return 0;
+      }
+    };
+    const applyTopbarLevel = (lv) => {
+      const safeLv = Math.max(0, Math.min(8, Number(lv) || 0));
+      currentLevel = safeLv;
+      topbar.dataset.topbarLevel = String(safeLv);
+      const hiddenMap = getTopbarOverflowHiddenMap(safeLv);
+      Object.entries(optionalBtns).forEach(([key, btn]) => {
+        if (!btn) return;
+        if (hiddenMap[key]) {
+          btn.dataset.topOverflowHidden = "1";
+        } else {
+          delete btn.dataset.topOverflowHidden;
+        }
+      });
+    };
+
+    const measureTopbarMetrics = () => {
+      const boxW = topbar.clientWidth || readWidth(topbar);
+      if (boxW < 40) return false;
+      const prevLvAttr = topbar.dataset.topbarLevel;
+      const prevHidden = {};
+      Object.entries(optionalBtns).forEach(([k, b]) => {
+        if (b) prevHidden[k] = b.dataset.topOverflowHidden;
+      });
+      try {
+        // 同步探针：同一 JS 回合内完成，浏览器不会绘制中间态（零闪烁）
+        Object.values(optionalBtns).forEach((b) => {
+          if (b) delete b.dataset.topOverflowHidden;
+        });
+        topbar.dataset.topbarLevel = "0";
+        const enter3DFull = readWidth(enter3DBtn);
+        if (enter3DFull < 10) return false;
+
+        const padXNormal = readPadX() || 32;
+        const brandFullWidth = readWidth(brandCol);
+        const brandFullHeight =
+          typeof brandCol.getBoundingClientRect === "function" ? brandCol.getBoundingClientRect().height : 44;
+        const appearanceFull = readWidth(appearanceBtn);
+        const refreshFull = readWidth(refreshBtn);
+        const resetW = readWidth(resetBtn);
+        const viewSwitchW = readWidth(viewSwitchBtn);
+        const linkerW = readWidth(linkerBtn);
+        const syncW = readWidth(syncBtn);
+        const moreFull = readWidth(moreBtnEl);
+
+        topbar.dataset.topbarLevel = "1";
+        const appearanceShort = readWidth(appearanceBtn) || appearanceFull;
+        const refreshCompact = readWidth(refreshBtn) || 32;
+        const moreCompact = readWidth(moreBtnEl) || 32;
+
+        topbar.dataset.topbarLevel = "6";
+        const padXCompact6 = readPadX() || 20;
+        const brandCompact6Width = readWidth(brandCol) || brandFullWidth;
+        const appearanceShort6 = readWidth(appearanceBtn) || appearanceShort;
+        const enter3DCompact6 = readWidth(enter3DBtn) || enter3DFull;
+
+        topbar.dataset.topbarLevel = "7";
+        const padXCompact7 = readPadX() || 16;
+        const brandCompact7Width = readWidth(brandCol) || brandCompact6Width;
+        const appearanceIcon = readWidth(appearanceBtn) || 30;
+        const refreshCompact7 = readWidth(refreshBtn) || 30;
+        const moreCompact7 = readWidth(moreBtnEl) || 30;
+        const enter3DCompact7 = readWidth(enter3DBtn) || enter3DCompact6;
+
+        cachedMetrics = normalizeTopbarPriorityMetrics({
+          padXNormal,
+          padXCompact6,
+          padXCompact7,
+          brandFullWidth: Math.max(brandFullWidth, 90),
+          brandCompact6Width: Math.max(brandCompact6Width, 72),
+          brandCompact7Width: Math.max(brandCompact7Width, 64),
+          appearanceFull: Math.max(appearanceFull, 32),
+          appearanceShort: Math.max(appearanceShort, 32),
+          appearanceShort6: Math.max(appearanceShort6, 32),
+          appearanceIcon: Math.max(appearanceIcon, 30),
+          refreshFull: Math.max(refreshFull, 32),
+          refreshCompact: Math.max(refreshCompact, 32),
+          refreshCompact7: Math.max(refreshCompact7, 30),
+          reset: resetW,
+          viewSwitch: viewSwitchW,
+          linker: linkerW,
+          sync: syncW,
+          enter3DFull: Math.max(enter3DFull, 48),
+          enter3DCompact6: Math.max(enter3DCompact6, 48),
+          enter3DCompact7: Math.max(enter3DCompact7, 48),
+          moreFull: Math.max(moreFull, 32),
+          moreCompact: Math.max(moreCompact, 32),
+          moreCompact7: Math.max(moreCompact7, 30),
+          rowGapNormal: 14,
+          rowGapCompact6: 8,
+          rowGapCompact7: 6,
+          btnGapNormal: 6,
+          btnGap6: 5,
+          btnGap7: 4,
+          safetyBuffer: 8
+        });
+
+        if (Number.isFinite(brandFullHeight) && brandFullHeight >= 32) {
+          topbar.style.setProperty("--curator-topbar-row1-h", `${Math.ceil(brandFullHeight)}px`);
+        }
+        metricsMeasured = true;
+        return true;
+      } finally {
+        if (prevLvAttr !== undefined) topbar.dataset.topbarLevel = prevLvAttr;
+        else delete topbar.dataset.topbarLevel;
+        Object.entries(optionalBtns).forEach(([k, b]) => {
+          if (!b) return;
+          if (prevHidden[k] === "1") b.dataset.topOverflowHidden = "1";
+          else delete b.dataset.topOverflowHidden;
+        });
+      }
+    };
+
+    const cleanupTopbarPriority = () => {
+      if (topbarRo) {
+        try {
+          topbarRo.disconnect();
+        } catch (_) {}
+        topbarRo = null;
+      }
+      if (rafHandle && typeof cancelAnimationFrame === "function") {
+        try {
+          cancelAnimationFrame(rafHandle);
+        } catch (_) {}
+        rafHandle = 0;
+      }
+    };
+
+    const syncTopbarPriority = ({ forceMeasure = false, ignoreHysteresis = false } = {}) => {
+      if (!topbar.isConnected) {
+        cleanupTopbarPriority();
+        return;
+      }
+      const boxW = topbar.clientWidth || readWidth(topbar);
+      if (boxW < 40) return;
+      if (forceMeasure || !metricsMeasured) {
+        measureTopbarMetrics();
+      }
+      const effectiveMobile = Boolean(
+        isMobileTopbar || topbar.ownerDocument?.body?.classList?.contains("is-mobile")
+      );
+      const nextLv = computeTopbarPriorityLevel(boxW, cachedMetrics, {
+        isMobile: effectiveMobile,
+        prevLevel: ignoreHysteresis ? null : currentLevel,
+        hysteresisPx: 6
+      });
+      if (nextLv !== currentLevel || forceMeasure) {
+        applyTopbarLevel(nextLv);
+      }
+      if (typeof container._syncModeBarDensity === "function") {
+        container._syncModeBarDensity();
+      }
+    };
+
+    syncTopbarPriorityRef = syncTopbarPriority;
+    topbar._syncTopbarPriority = syncTopbarPriority;
+    container._cleanupTopbarPriority = cleanupTopbarPriority;
+
+    // 首次同步排布 + 首帧样式/字体稳定后二次校准
+    syncTopbarPriority({ forceMeasure: true, ignoreHysteresis: true });
+    if (typeof requestAnimationFrame === "function") {
+      rafHandle = requestAnimationFrame(() => {
+        rafHandle = 0;
+        syncTopbarPriority({ forceMeasure: true, ignoreHysteresis: true });
+      });
+    }
+    if (typeof ResizeObserver === "function") {
+      try {
+        topbarRo = new ResizeObserver(() => {
+          syncTopbarPriority();
+        });
+        topbarRo.observe(container);
+      } catch (_) {}
+    }
   }
 
   if (isSampleMode) {
@@ -6881,15 +7488,25 @@ async function renderCuratorDesk(plugin, container, options = {}, helpers = {}) 
       gameModeBadge.textContent = `${curGameCount}`;
     }
 
+    const isReorderingNow = modeTabs.classList.contains("is-reorder-mode");
     const reorderToggleBtn = quickRibbon.createEl("button", {
-      cls: `curator-ws-quick-jump-btn ${modeTabs.classList.contains("is-reorder-mode") ? "is-active" : ""}`,
-      text: modeTabs.classList.contains("is-reorder-mode") ? "完成标签排序" : "调整标签顺序"
+      cls: `curator-ws-quick-jump-btn is-reorder-tabs-btn ${isReorderingNow ? "is-active" : "is-icon-only"}`,
+      attr: {
+        type: "button",
+        "aria-label": isReorderingNow ? "完成展区标签排序" : "调整展区标签顺序",
+        title: isReorderingNow
+          ? "点击退出标签排序模式"
+          : "调整展区标签顺序（也可直接按住任意展区标签左右拖拽排序）"
+      }
     });
-    reorderToggleBtn.title = "点击开启/关闭顶栏 6 大模块标签的左右调序箭头（也可直接按住任意标签拖拽排序）";
+    reorderToggleBtn.appendChild(v07Core.icon("grip", 14));
+    if (isReorderingNow) {
+      reorderToggleBtn.createSpan({ text: "完成排序" });
+    }
     reorderToggleBtn.onclick = (e) => {
       e.preventDefault();
       modeTabs.classList.toggle("is-reorder-mode");
-      renderQuickRibbon();
+      renderQuickRibbon({ preferCache: true });
     };
 
     if (state.workspaceMode === "desk") {
@@ -6897,10 +7514,11 @@ async function renderCuratorDesk(plugin, container, options = {}, helpers = {}) 
         cls: "curator-ws-quick-jump-btn",
         attr: {
           type: "button",
-          title: "切换至「全部番剧」面板并定位搜索框"
+          title: `切换至「全部番剧」面板并定位搜索框（共 ${curMetrics.total} 部）`
         }
       });
-      quickSearchBtn.createSpan({ text: `检索全部 ${curMetrics.total} 部` });
+      quickSearchBtn.createSpan({ cls: "curator-ribbon-label-full", text: `检索全部 ${curMetrics.total} 部` });
+      quickSearchBtn.createSpan({ cls: "curator-ribbon-label-short", text: `检索 ${curMetrics.total}` });
       const cue = quickSearchBtn.createSpan({ cls: "bm8-jump-cue" });
       cue.appendChild(v07Core.icon("arrowUpRight", 12));
       quickSearchBtn.dataset.workspaceAction = "jump-to-catalog-search";
@@ -6911,18 +7529,57 @@ async function renderCuratorDesk(plugin, container, options = {}, helpers = {}) 
     } else {
       const backDeskBtn = quickRibbon.createEl("button", {
         cls: "curator-ws-quick-jump-btn",
-        text: `← 返回追番 (在看 ${curWatching})`,
         attr: {
           type: "button",
-          title: "切换回「追番」主视图"
+          title: `切换回「追番」主视图（在看 ${curWatching}）`
         }
       });
+      backDeskBtn.createSpan({ cls: "curator-ribbon-label-full", text: `← 返回追番 (在看 ${curWatching})` });
+      backDeskBtn.createSpan({ cls: "curator-ribbon-label-short", text: "← 追番" });
       backDeskBtn.dataset.workspaceAction = "jump-to-desk";
       backDeskBtn.onclick = (e) => {
         e.preventDefault();
         switchWorkspaceMode("desk");
       };
     }
+
+    // 同步计算导航栏单行密度：宽中屏优先紧缩次要快捷文案以保持单行齐平，彻底消除右下孤立掉行与左下大块留白
+    let cachedRibbonW = null;
+    const syncModeBarDensity = () => {
+      if (!modeBar.isConnected || !modeTabs.isConnected) return;
+      try {
+        const win = modeBar.ownerDocument?.defaultView || (typeof window !== "undefined" ? window : null);
+        const tabsDisplay = win && typeof win.getComputedStyle === "function" ? win.getComputedStyle(modeTabs).display : "";
+        if (tabsDisplay === "grid") {
+          delete modeBar.dataset.modebarCompact;
+          return;
+        }
+        const availW = modeBar.clientWidth;
+        if (availW < 120) return;
+        const tabsW = modeTabs.getBoundingClientRect().width;
+        if (!cachedRibbonW) {
+          const prev = modeBar.dataset.modebarCompact;
+          delete modeBar.dataset.modebarCompact;
+          const fullW = quickRibbon.getBoundingClientRect().width;
+          modeBar.dataset.modebarCompact = "1";
+          const compactW = quickRibbon.getBoundingClientRect().width;
+          if (prev !== undefined) modeBar.dataset.modebarCompact = prev;
+          else delete modeBar.dataset.modebarCompact;
+          if (fullW > 20) cachedRibbonW = { fullW, compactW: compactW || fullW };
+        }
+        if (!cachedRibbonW) return;
+        const gap = 12;
+        if (tabsW + cachedRibbonW.fullW + gap <= availW) {
+          delete modeBar.dataset.modebarCompact;
+        } else if (tabsW + cachedRibbonW.compactW + gap <= availW) {
+          modeBar.dataset.modebarCompact = "1";
+        } else {
+          delete modeBar.dataset.modebarCompact;
+        }
+      } catch (_) {}
+    };
+    container._syncModeBarDensity = syncModeBarDensity;
+    syncModeBarDensity();
   };
 
   const getWandCallbacks = () => ({
@@ -7193,9 +7850,7 @@ async function renderCuratorDesk(plugin, container, options = {}, helpers = {}) 
       },
       openExternal: (url) => {
         if (!url) return;
-        try {
-          window.open(url, "_blank", "noopener");
-        } catch (_) {}
+        openExternalUrlInSystemBrowser(url);
       },
       onPreferredSourceChanged: () => {
         renderQuickRibbon();
@@ -7847,11 +8502,11 @@ function getCuratorDeskStyles() {
     ".curator-empty-sub{font-size:12px;color:var(--text-muted);}",
     ".curator-mini-btn{cursor:pointer;padding:3px 10px;font-size:11.5px;border-radius:5px;border:1px solid var(--background-modifier-border);background:var(--background-primary);color:var(--text-normal);}",
     ".curator-mini-btn.is-accent{border-color:#8f683d;color:#8f683d;font-weight:600;}",
-    /* 6. 容器级响应式适配（宽屏 / 左侧或右侧侧边栏单开 / 双侧边栏齐开 / 窄窗口分屏 / Markdown 嵌入） */
+    /* 6. 容器级响应式适配（宽屏 / 半屏分栏 / 侧边栏单双开 / 窄窗分屏 / Markdown 嵌入，全程基于真实 @container curator-desk） */
     "@container curator-desk (max-width: 1180px){.curator-topbar-row1{grid-template-columns:minmax(0,1fr) auto;gap:10px 12px;}.curator-brand-col{order:1;min-width:0;}.curator-topbar-actions{order:2;justify-content:flex-end;}.curator-summary-strip{grid-column:1 / -1;order:3;display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px;justify-content:stretch;}.curator-summary-pill.is-onboarding-pill{grid-column:1 / -1;justify-content:flex-start;}.curator-desk-grid.is-standby-grid{grid-template-columns:repeat(2,minmax(0,1fr));}.curator-almanac-summary-strip{grid-template-columns:repeat(3,minmax(0,1fr));}}",
-    "@container curator-desk (max-width: 860px){.curator-desk-root{width:100%;padding:4px 4px 32px;}.curator-desk-topbar{padding:11px 12px;}.curator-summary-strip{grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;}.curator-workspace-mode-bar{flex-direction:column;align-items:stretch;gap:8px;padding:10px 12px;}.curator-workspace-quick-ribbon{margin-left:0;width:100%;justify-content:space-between;}.curator-desk-grid.is-watching-grid,.curator-desk-grid.is-standby-grid{grid-template-columns:repeat(2,minmax(0,1fr));}.curator-gallery-grid{grid-template-columns:repeat(auto-fill,minmax(148px,1fr));gap:10px;}.curator-almanac-summary-strip{grid-template-columns:repeat(2,minmax(0,1fr));}}",
-    "@container curator-desk (max-width: 660px){.curator-topbar-row1{grid-template-columns:1fr;gap:8px;}.curator-topbar-actions{justify-content:flex-start;}.curator-workspace-mode-tabs{display:flex;width:100%;max-width:100%;box-sizing:border-box;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:thin;padding-bottom:2px;}.curator-workspace-mode-btn{flex:0 0 auto;padding:6px 10px;}.curator-workspace-stage{padding:10px 12px 14px;}.curator-desk-grid.is-watching-grid,.curator-desk-grid.is-standby-grid{grid-template-columns:1fr;}.curator-almanac-summary-strip{grid-template-columns:repeat(2,minmax(0,1fr));}}",
-    "@container curator-desk (max-width: 480px){.curator-summary-strip{grid-template-columns:repeat(2,minmax(0,1fr));}.curator-almanac-summary-strip{grid-template-columns:1fr;}.curator-gallery-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;}}",
+    "@container curator-desk (max-width: 900px){.curator-desk-topbar{padding:10px 12px;gap:8px;}.curator-topbar-actions{gap:6px;flex-wrap:wrap;justify-content:flex-end;}.curator-topbar-actions .is-top-hide-md{display:none !important;}.curator-top-btn.is-top-compact-icon{width:32px !important;min-width:32px !important;padding:0 !important;gap:0 !important;}.curator-top-btn.is-top-compact-icon > span{display:none !important;}.curator-summary-strip{grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;}.curator-workspace-mode-bar{flex-direction:column;align-items:stretch;gap:8px;padding:8px 10px;}.curator-workspace-quick-ribbon{margin-left:0;width:100%;min-width:0;justify-content:flex-start;flex-wrap:wrap;gap:6px;}.curator-ws-ribbon-hint{display:none !important;}.curator-desk-grid.is-watching-grid,.curator-desk-grid.is-standby-grid{grid-template-columns:repeat(2,minmax(0,1fr));}.curator-gallery-grid{grid-template-columns:repeat(auto-fill,minmax(min(100%,148px),1fr));gap:10px;}.curator-almanac-summary-strip{grid-template-columns:repeat(2,minmax(0,1fr));}}",
+    "@container curator-desk (max-width: 680px){.curator-top-btn-label-full{display:none !important;}.curator-top-btn-label-short{display:inline !important;}.curator-brand-kicker{display:none !important;}.curator-workspace-stage{padding:10px 10px 14px;min-width:0;}.curator-desk-grid.is-watching-grid,.curator-desk-grid.is-standby-grid{grid-template-columns:minmax(0,1fr);}.curator-almanac-summary-strip{grid-template-columns:repeat(2,minmax(0,1fr));}}",
+    "@container curator-desk (max-width: 540px){.curator-topbar-actions .is-top-hide-sm{display:none !important;}.curator-summary-strip{grid-template-columns:repeat(2,minmax(0,1fr));}.curator-almanac-summary-strip{grid-template-columns:minmax(0,1fr);}.curator-gallery-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;}}",
     /* 7. 追番下载与单集 RSS 工作台弹窗 + 季度席位管理弹窗 */
     ".curator-download-modal{display:flex;flex-direction:column;gap:11px;color:var(--text-normal);}",
     ".curator-dl-header{padding-bottom:8px;border-bottom:1px solid var(--background-modifier-border);}",
@@ -8282,7 +8937,7 @@ function getCuratorDeskStyles() {
     ".curator-radar-controls-right{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-left:auto;}",
     ".curator-radar-search-input:not(.bm-hall-filter-input){min-width:190px;padding:4px 10px !important;font-size:11.5px !important;border-radius:6px !important;}",
     ".curator-radar-local-cover-stat{font-size:10.5px;padding:2px 8px;border-radius:999px;background:rgba(59,105,152,0.12);color:#3b6998;font-weight:700;}",
-    ".curator-radar-cards-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(285px,1fr));gap:10px;max-height:430px;overflow-y:auto;padding-right:4px;}",
+    ".curator-radar-cards-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,265px),1fr));gap:10px;max-height:430px;overflow-y:auto;padding-right:4px;}",
     ".curator-radar-card{display:flex;gap:10px;padding:10px 12px;border-radius:8px;border:1px solid var(--background-modifier-border);background:var(--background-primary);transition:all .14s ease;}",
     ".curator-radar-card.is-no-local-cover{padding:9px 12px;border-left:3px solid rgba(59,105,152,0.45);}",
     ".curator-radar-card.is-affinity-match{border-color:rgba(143,104,61,0.55);background:color-mix(in srgb, #8f683d 6%, var(--background-primary));}",
@@ -8350,7 +9005,7 @@ function getCuratorDeskStyles() {
     ".curator-char-rank-title{font-size:13px;font-weight:700;color:var(--text-normal);}",
     ".curator-char-rank-subtitle{font-size:11px;color:var(--text-muted);}",
     ".curator-char-rank-controls{display:flex;align-items:center;gap:5px;flex-wrap:wrap;}",
-    ".curator-char-rank-bars-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(265px,1fr));gap:8px;}",
+    ".curator-char-rank-bars-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,240px),1fr));gap:8px;}",
     ".curator-char-rank-bar-card{cursor:pointer;padding:8px 10px;border-radius:7px;border:1px solid var(--background-modifier-border);background:var(--background-primary);display:flex;flex-direction:column;gap:5px;transition:all .14s ease;}",
     ".curator-char-rank-bar-card:hover,.curator-char-rank-bar-card.is-selected{border-color:#8f683d;background:color-mix(in srgb, #8f683d 10%, var(--background-primary));box-shadow:0 3px 10px rgba(42,32,22,0.08);}",
     ".curator-char-rank-bar-top{display:flex;align-items:center;justify-content:space-between;gap:6px;}",
@@ -8380,7 +9035,7 @@ function getCuratorDeskStyles() {
     ".curator-char-dedupe-btn{border-color:#8f683d !important;background:rgba(143,104,61,0.12) !important;color:#8f683d !important;font-weight:700 !important;}",
     ".curator-char-dedupe-btn:hover{background:#8f683d !important;color:#fffdf9 !important;}",
     ".curator-char-gallery-sort{display:flex;align-items:center;gap:5px;}",
-    ".curator-char-cards-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(310px,1fr));gap:12px;}",
+    ".curator-char-cards-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,260px),1fr));gap:12px;}",
     ".curator-char-card{padding:11px 12px;border-radius:9px;border:1px solid color-mix(in srgb, #8f683d 24%, var(--background-modifier-border));background:var(--background-primary);display:flex;flex-direction:column;gap:8px;transition:all .22s cubic-bezier(0.22,1,0.36,1);}",
     ".curator-char-card:hover{border-color:#8f683d;box-shadow:0 5px 16px rgba(42,32,22,0.08);}",
     ".curator-char-card.is-card-removing{opacity:0;transform:scale(0.92) translateY(8px);pointer-events:none;}",
@@ -8421,7 +9076,7 @@ function getCuratorDeskStyles() {
     ".curator-char-modal-kicker{font-size:10px;font-weight:800;letter-spacing:0.14em;color:#8f683d;text-transform:uppercase;}",
     ".curator-char-modal-title{margin:0;font-size:16px;font-weight:800;color:var(--text-normal);}",
     ".curator-char-modal-desc{margin:0;font-size:12.5px;line-height:1.55;color:var(--text-normal);}",
-    ".curator-char-dupe-compare,.curator-char-dupe-compare-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;padding:10px 12px;border-radius:8px;border:1px solid color-mix(in srgb, #8f683d 32%, var(--background-modifier-border));background:var(--background-secondary);}",
+    ".curator-char-dupe-compare,.curator-char-dupe-compare-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:10px;padding:10px 12px;border-radius:8px;border:1px solid color-mix(in srgb, #8f683d 32%, var(--background-modifier-border));background:var(--background-secondary);}",
     ".curator-char-dupe-box,.curator-char-dupe-col{display:flex;flex-direction:column;gap:4px;padding:8px 10px;border-radius:6px;background:var(--background-primary);border:1px solid var(--background-modifier-border);font-size:12px;}",
     ".curator-char-dupe-tag,.curator-char-dupe-col-tag{font-size:10.5px;font-weight:700;color:#8f683d;}",
     ".curator-char-dupe-col-name{font-size:13.5px;font-weight:800;color:var(--text-normal);}",
@@ -8663,12 +9318,15 @@ function getCuratorDeskStyles() {
     ".curator-summary-pill.is-insights-trigger{justify-content:center !important;gap:5px !important;color:var(--bm7-accent, #8f683d) !important;font-weight:650;border-color:color-mix(in srgb,var(--bm7-accent, #8f683d) 36%,var(--bm7-line));background:var(--bm7-accent-soft, rgba(143,104,61,0.12));}",
     ".curator-summary-pill.is-insights-trigger svg,.curator-summary-pill.is-onboarding-pill svg,.curator-top-btn svg,.curator-sample-preview-badge svg{width:14px;height:14px;flex-shrink:0;}",
     ".curator-top-btn{display:inline-flex !important;align-items:center;justify-content:center;gap:6px;height:32px;padding:0 11px !important;font-size:12.5px !important;border-radius:9px !important;border:1px solid var(--bm7-line, var(--background-modifier-border)) !important;background:var(--bm7-surface, var(--background-secondary)) !important;color:var(--bm7-ink-2, var(--text-normal)) !important;box-shadow:none !important;}",
+    ".curator-top-btn-label-full{display:inline;}",
+    ".curator-top-btn-label-short{display:none;}",
     ".curator-top-btn:hover{color:var(--bm7-ink, var(--text-normal)) !important;border-color:color-mix(in srgb,var(--bm7-accent, #8f683d) 48%,var(--bm7-line)) !important;background:var(--bm7-surface-2, var(--background-modifier-hover)) !important;}",
     ".curator-top-btn.is-subtle{background:transparent !important;}",
     ".curator-top-btn.is-3d-entry{background:var(--bm7-accent, #8f683d) !important;border-color:var(--bm7-accent, #8f683d) !important;color:var(--bm7-accent-ink, #fffdf9) !important;box-shadow:0 4px 12px color-mix(in srgb,var(--bm7-accent, #8f683d) 28%,transparent) !important;}",
     /* 顶栏 6 大模块导航：凹槽底座 + 亮暗双态高对比悬浮药丸 */
     ".curator-unified-workspace{border:none !important;background:transparent !important;box-shadow:none !important;padding:0 !important;margin-bottom:12px !important;overflow:visible !important;}",
-    ".curator-workspace-mode-bar{padding:0 0 12px 0 !important;margin-bottom:4px !important;background:transparent !important;border-bottom:none !important;}",
+    ".curator-workspace-mode-bar{display:flex !important;align-items:center !important;justify-content:space-between !important;flex-wrap:wrap !important;gap:8px 10px !important;padding:0 !important;margin:0 0 14px 0 !important;background:transparent !important;border:none !important;box-shadow:none !important;backdrop-filter:none !important;-webkit-backdrop-filter:none !important;}",
+    ".curator-workspace-quick-ribbon{display:inline-flex !important;align-items:center !important;gap:6px !important;flex-wrap:wrap !important;margin-left:0 !important;flex-shrink:0 !important;}",
     ".curator-workspace-mode-tabs{display:inline-flex !important;align-items:center;flex-wrap:wrap;gap:3px !important;padding:4px !important;border-radius:13px !important;background:var(--bm7-seg-bg, color-mix(in srgb,var(--background-secondary) 88%,rgba(0,0,0,0.06))) !important;border:1px solid var(--bm7-line, rgba(0,0,0,0.08)) !important;box-shadow:inset 0 1px 2px rgba(0,0,0,0.06) !important;}",
     ".curator-workspace-mode-btn{display:inline-flex !important;align-items:center;gap:7px !important;height:34px;padding:0 13px !important;border-radius:9px !important;border:none !important;background:transparent !important;color:var(--bm7-ink-2, var(--text-muted)) !important;font-size:13px !important;font-weight:600 !important;box-shadow:none !important;transition:background-color .18s cubic-bezier(.22,1,.36,1),color .18s ease,box-shadow .18s ease !important;}",
     ".curator-workspace-mode-btn:hover{color:var(--bm7-ink, var(--text-normal)) !important;background:color-mix(in srgb,var(--bm7-seg-active-bg, #ffffff) 48%,transparent) !important;}",
@@ -8678,11 +9336,16 @@ function getCuratorDeskStyles() {
     ".curator-workspace-mode-btn.is-active .curator-ws-mode-icon{color:var(--bm7-accent, currentColor);opacity:1;}",
     ".curator-ws-mode-badge{font-family:inherit !important;font-variant-numeric:tabular-nums !important;font-size:12px !important;padding:1px 7px !important;border-radius:999px !important;background:color-mix(in srgb,var(--bm7-ink, #1c1b1a) 8%,transparent) !important;color:var(--bm7-ink-2, var(--text-muted)) !important;font-weight:600 !important;}",
     ".curator-workspace-mode-btn.is-active .curator-ws-mode-badge{background:var(--bm7-accent-soft, rgba(143,104,61,0.16)) !important;color:var(--bm7-accent, #8f683d) !important;font-weight:700 !important;}",
-    ".curator-ws-quick-jump-btn{height:32px;padding:0 12px !important;font-size:12px !important;border-radius:999px !important;border:1px solid var(--bm7-line, var(--background-modifier-border)) !important;background:var(--bm7-surface, var(--background-primary)) !important;color:var(--bm7-ink-2, var(--text-muted)) !important;}",
+    ".curator-ws-quick-jump-btn{display:inline-flex !important;align-items:center !important;justify-content:center !important;gap:5px !important;height:32px;padding:0 12px !important;font-size:12px !important;border-radius:999px !important;border:1px solid var(--bm7-line, var(--background-modifier-border)) !important;background:var(--bm7-surface, var(--background-primary)) !important;color:var(--bm7-ink-2, var(--text-muted)) !important;white-space:nowrap !important;}",
+    ".curator-ws-quick-jump-btn.is-reorder-tabs-btn.is-icon-only{width:32px !important;min-width:32px !important;padding:0 !important;gap:0 !important;}",
     ".curator-ws-quick-jump-btn:hover,.curator-ws-quick-jump-btn.is-active{background:var(--bm7-accent-soft) !important;border-color:color-mix(in srgb,var(--bm7-accent) 45%,var(--bm7-line)) !important;color:var(--bm7-accent) !important;}",
+    ".curator-ribbon-label-full{display:inline !important;}",
+    ".curator-ribbon-label-short{display:none !important;}",
+    ".curator-workspace-mode-bar[data-modebar-compact='1'] .curator-ribbon-label-full{display:none !important;}",
+    ".curator-workspace-mode-bar[data-modebar-compact='1'] .curator-ribbon-label-short{display:inline !important;}",
     ".curator-workspace-stage{padding:0 !important;}",
     ".curator-unified-workspace[data-active-mode]:not([data-active-mode='desk']) .curator-workspace-stage{padding:14px 16px 16px !important;border-radius:16px;border:1px solid var(--bm7-line, var(--background-modifier-border));background:var(--bm7-surface, var(--background-primary));box-shadow:var(--bm7-shadow);}",
-    ".bm7-stage-mount{margin-bottom:6px;}",
+    ".bm7-stage-mount{padding-top:10px;margin-bottom:6px;}",
     /* 全部番剧：凹槽视图切换器、>=12px 字号底线与精简卡片底栏 */
     ".curator-desk-root{overflow-x:clip !important;}",
     ".curator-topbar-row1{display:flex !important;align-items:center !important;justify-content:space-between !important;flex-wrap:wrap !important;gap:10px 16px !important;}",
@@ -8716,69 +9379,127 @@ function getCuratorDeskStyles() {
     ".curator-catalog-tagchip{cursor:pointer;height:26px;padding:0 10px;border-radius:999px;border:1px solid var(--bm7-line, var(--background-modifier-border));background:var(--bm7-surface, var(--background-primary));color:var(--bm7-ink-2, var(--text-normal));font-size:12px;font-weight:600;transition:all .14s ease;}",
     ".curator-catalog-tagchip:hover{border-color:var(--bm7-accent, #8f683d);color:var(--bm7-accent, #8f683d);}",
     ".curator-catalog-tagchip.is-active{background:var(--bm7-accent, #8f683d);border-color:var(--bm7-accent, #8f683d);color:var(--bm7-accent-ink, #fffdf9);}",
-    /* 容器窄宽度（左右侧边栏展开）与移动端窄屏触控自适应（置于级联末尾以确保覆盖子模块桌面间距） */
+    /* 容器窄宽度（半屏分栏 640px / 侧边栏 340px）与移动端窄屏触控自适应（置于级联末尾以确保覆盖子模块桌面间距） */
     ".curator-gallery-poster-wrap{aspect-ratio:2 / 3 !important;background:var(--bm7-surface-2, var(--background-secondary));}",
     "@container curator-desk-outer (max-width: 768px){",
-    "  .curator-desk-root{max-width:100% !important;min-width:0 !important;overflow-x:clip !important;overflow-y:visible !important;padding:6px 4px 104px !important;box-sizing:border-box !important;}",
+    "  .curator-desk-root{max-width:100% !important;min-width:0 !important;overflow-x:clip !important;overflow-y:visible !important;padding:6px 4px 64px !important;box-sizing:border-box !important;}",
     "}",
-    "@container curator-desk (max-width: 760px){",
+    "@container curator-desk (max-width: 1180px){",
+    "  div.curator-desk-root .curator-workspace-mode-tabs{gap:2px !important;padding:3px !important;}",
+    "  div.curator-desk-root .curator-workspace-mode-btn{padding:0 9px !important;gap:5px !important;font-size:12.5px !important;}",
+    "  div.curator-desk-root .curator-workspace-mode-btn .curator-ws-mode-badge{padding:1px 5px !important;}",
+    "}",
+    "@container curator-desk (max-width: 960px){",
     "  .curator-unified-workspace{max-width:100% !important;min-width:0 !important;padding:0 !important;overflow-x:clip !important;overflow-y:visible !important;}",
-    "  .curator-workspace-mode-bar{flex-direction:column !important;align-items:stretch !important;gap:6px !important;padding:2px 0 8px !important;margin-bottom:0 !important;min-width:0 !important;}",
-    "  .curator-workspace-mode-tabs{display:grid !important;grid-template-columns:repeat(3,minmax(0,1fr)) !important;width:100% !important;max-width:100% !important;min-width:0 !important;box-sizing:border-box !important;gap:4px !important;}",
-    "  .curator-workspace-mode-btn{width:100% !important;min-height:38px !important;height:38px !important;justify-content:center !important;padding:0 6px !important;font-size:12px !important;gap:4px !important;}",
-    "  .curator-ws-mode-badge{padding:1px 5px !important;}",
+    "  .curator-workspace-mode-bar{flex-direction:column !important;align-items:stretch !important;gap:6px !important;padding:0 !important;margin:0 0 12px 0 !important;min-width:0 !important;}",
+    "  div.curator-desk-root .curator-workspace-mode-tabs{display:grid !important;grid-template-columns:repeat(4,minmax(0,1fr)) !important;width:100% !important;max-width:100% !important;min-width:0 !important;box-sizing:border-box !important;gap:5px !important;overflow:visible !important;}",
+    "  div.curator-desk-root .curator-workspace-mode-btn{width:100% !important;min-width:0 !important;min-height:36px !important;height:36px !important;overflow:hidden !important;justify-content:center !important;padding:0 6px !important;gap:4px !important;font-size:12px !important;line-height:1.2 !important;}",
+    "  div.curator-desk-root .curator-workspace-mode-btn .curator-ws-mode-title{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}",
+    "  div.curator-desk-root .curator-workspace-mode-btn .curator-ws-mode-badge{padding:1px 6px !important;font-size:12px !important;flex-shrink:0 !important;}",
     "  div.curator-desk-root .curator-workspace-mode-tabs:not(.is-reorder-mode) .curator-ws-tab-move-btn{display:none !important;}",
-    "  .curator-workspace-quick-ribbon{margin-left:0 !important;width:100% !important;min-width:0 !important;justify-content:flex-start !important;gap:6px !important;flex-wrap:wrap !important;}",
+    "  .curator-workspace-quick-ribbon{margin-left:0 !important;width:100% !important;min-width:0 !important;display:flex !important;justify-content:flex-start !important;gap:6px !important;flex-wrap:wrap !important;}",
     "  .curator-ws-ribbon-hint{display:none !important;}",
+    "}",
+    "@container curator-desk (max-width: 880px){",
+    "  .curator-unified-workspace{max-width:100% !important;min-width:0 !important;padding:0 !important;overflow-x:clip !important;overflow-y:visible !important;}",
+    "}",
+    "@container curator-desk (max-width: 680px){",
     "  .curator-workspace-stage{padding:10px 8px 14px !important;min-width:0 !important;}",
     "  .curator-catalog-header-controls{margin-left:0 !important;width:100% !important;}",
-    "  .curator-gallery-grid{grid-template-columns:repeat(auto-fill, minmax(136px, 1fr)) !important;gap:10px !important;}",
-    "  .curator-desk-grid.is-watching-grid, .curator-desk-grid.is-standby-grid{grid-template-columns:1fr !important;}",
+    "  .curator-gallery-grid{grid-template-columns:repeat(auto-fill, minmax(min(100%,136px), 1fr)) !important;gap:10px !important;}",
+    "  .curator-desk-grid.is-watching-grid, .curator-desk-grid.is-standby-grid{grid-template-columns:minmax(0,1fr) !important;}",
     "  .curator-starter-desk{padding:15px 14px;}",
     "  .curator-starter-inline-row{flex-direction:column;align-items:stretch;}",
     "}",
-    "body.is-mobile .workspace-leaf-content[data-type='bangumi-score-dashboard-view'] > .view-content.bangumi-score-dashboard-view,body.is-mobile .bangumi-score-dashboard-view.view-content{padding:6px 6px 10px !important;overflow-y:auto !important;scrollbar-gutter:auto;}",
-    "@media (max-width: 768px){",
-    "  .curator-desk-root{max-width:100% !important;min-width:0 !important;overflow-x:clip !important;overflow-y:visible !important;padding:4px 2px calc(118px + env(safe-area-inset-bottom, 0px)) !important;box-sizing:border-box !important;}",
-    "  .curator-desk-topbar{padding:8px 10px !important;margin-bottom:8px !important;border-radius:12px !important;gap:6px !important;}",
-    "  .curator-brand-kicker{display:none !important;}",
-    "  .curator-topbar-row1{display:flex !important;flex-direction:row !important;align-items:center !important;justify-content:space-between !important;flex-wrap:wrap !important;gap:6px !important;min-width:0 !important;max-width:100% !important;}",
-    "  body.is-mobile .curator-topbar-row1{flex-wrap:nowrap !important;}",
-    "  .curator-brand-col{min-width:0;flex:1 1 120px;}",
-    "  .curator-brand-title{font-size:1.06em !important;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin:0 !important;}",
+    "@container curator-desk (max-width: 560px){",
+    "  div.curator-desk-root .curator-workspace-mode-tabs{grid-template-columns:repeat(3,minmax(0,1fr)) !important;gap:4px !important;padding:4px !important;}",
+    "  div.curator-desk-root .curator-workspace-mode-btn{min-height:38px !important;height:38px !important;padding:0 6px !important;gap:4px !important;}",
+    "  div.curator-desk-root .curator-workspace-mode-btn .curator-ws-mode-icon{display:none !important;}",
+    "  .curator-catalog-toolbar{padding:10px !important;gap:8px !important;}",
+    "  body:not(.is-mobile) .curator-desk-root:not(.is-mobile-desk) .curator-filter-bar{flex-wrap:wrap !important;overflow-x:visible !important;gap:4px !important;padding-bottom:2px !important;}",
+    "  body:not(.is-mobile) .curator-desk-root:not(.is-mobile-desk) .curator-catalog-tagbar{flex-wrap:wrap !important;overflow-x:hidden !important;max-height:100px;overflow-y:auto !important;gap:4px !important;padding:6px 8px !important;margin:0 !important;}",
+    "  body.is-mobile .curator-desk-root .curator-filter-bar,.curator-desk-root.is-mobile-desk .curator-filter-bar{flex-wrap:nowrap !important;overflow-x:auto !important;-webkit-overflow-scrolling:touch;scrollbar-width:none;padding-bottom:6px;}",
+    "  .curator-filter-bar::-webkit-scrollbar,.curator-catalog-tagbar::-webkit-scrollbar{display:none;}",
+    "  .curator-filter-bar > .curator-filter-pill{flex:0 0 auto !important;white-space:nowrap !important;}",
+    "  body.is-mobile .curator-desk-root .curator-catalog-tagbar,.curator-desk-root.is-mobile-desk .curator-catalog-tagbar{flex-wrap:nowrap !important;overflow-x:auto !important;-webkit-overflow-scrolling:touch;scrollbar-width:none;padding:6px 8px !important;margin:0 !important;}",
+    "  .curator-catalog-tagbar > *{flex:0 0 auto !important;white-space:nowrap !important;}",
+    "  .curator-gallery-grid{grid-template-columns:repeat(2, minmax(0, 1fr)) !important;gap:9px !important;}",
+    "}",
+    "@container curator-desk (max-width: 540px){",
+    "  .curator-topbar-actions .is-top-hide-sm{display:none !important;}",
+    "  .curator-workspace-quick-ribbon .is-reorder-tabs-btn{display:none !important;}",
+    "  .curator-ws-quick-jump-btn{min-height:30px !important;padding:0 10px !important;font-size:12px !important;}",
     "  .curator-summary-strip{display:grid !important;grid-template-columns:repeat(2,minmax(0,1fr)) !important;gap:6px !important;}",
     "  .curator-summary-pill{justify-content:space-between !important;}",
     "  .curator-summary-pill.is-insights-trigger{grid-column:1 / -1;justify-content:center !important;}",
-    "  .curator-topbar-actions{display:flex !important;flex-wrap:wrap !important;align-items:center !important;justify-content:flex-end !important;gap:5px !important;flex-shrink:1 !important;max-width:100% !important;min-width:0 !important;}",
-    "  body.is-mobile .curator-topbar-actions{flex-wrap:nowrap !important;flex-shrink:0 !important;}",
+    "  .curator-radar-cards-grid,.curator-char-rank-bars-grid,.curator-char-cards-grid,.curator-char-dupe-compare,.curator-char-dupe-compare-grid{grid-template-columns:minmax(0,1fr) !important;}",
+    "}",
+    "@container curator-desk (max-width: 460px){",
+    "  .curator-desk-root{padding:6px 2px 64px !important;}",
+    "  .curator-desk-topbar{padding:8px 10px !important;margin-bottom:8px !important;border-radius:12px !important;gap:6px !important;}",
+    "  .curator-topbar-row1{grid-template-columns:minmax(0,1fr) !important;gap:8px !important;}",
+    "  .curator-brand-title{font-size:1.06em !important;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin:0 !important;}",
+    "  .curator-topbar-actions{display:flex !important;flex-wrap:wrap !important;align-items:center !important;justify-content:flex-start !important;gap:5px !important;max-width:100% !important;min-width:0 !important;}",
     "  .curator-top-btn{height:32px !important;padding:0 9px !important;font-size:12px !important;gap:4px !important;white-space:nowrap !important;}",
-    "  .curator-top-btn.is-mobile-more-btn{width:32px !important;padding:0 !important;}",
-    "  .curator-unified-workspace{max-width:100% !important;min-width:0 !important;padding:0 !important;overflow-x:clip !important;overflow-y:visible !important;}",
-    "  .curator-workspace-mode-bar{flex-direction:column !important;align-items:stretch !important;gap:6px !important;padding:2px 0 8px !important;margin-bottom:4px !important;min-width:0 !important;}",
-    "  .curator-workspace-mode-tabs{display:grid !important;grid-template-columns:repeat(3,minmax(0,1fr)) !important;width:100% !important;max-width:100% !important;min-width:0 !important;box-sizing:border-box !important;gap:4px !important;padding:4px !important;}",
-    "  .curator-workspace-mode-btn{width:100% !important;min-width:0 !important;min-height:38px !important;height:38px !important;overflow:hidden !important;justify-content:center !important;padding:0 5px !important;gap:3px !important;font-size:12px !important;line-height:1.2 !important;}",
-    "  .curator-workspace-mode-btn .curator-ws-mode-icon{display:none !important;}",
-    "  .curator-workspace-mode-btn .curator-ws-mode-title{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}",
-    "  .curator-workspace-mode-btn .curator-ws-mode-badge{padding:1px 5px !important;font-size:11px !important;letter-spacing:-0.015em !important;max-width:56px !important;overflow:hidden !important;text-overflow:ellipsis !important;flex-shrink:0 !important;}",
-    "  div.curator-desk-root .curator-workspace-mode-tabs:not(.is-reorder-mode) .curator-ws-tab-move-btn{display:none !important;}",
-    "  .curator-workspace-quick-ribbon{display:none !important;}",
-    "  .curator-ws-ribbon-hint{display:none !important;}",
     "  .curator-unified-workspace[data-active-mode]:not([data-active-mode='desk']) .curator-workspace-stage{padding:10px 8px 14px !important;border-radius:12px !important;min-width:0 !important;}",
-    "  .curator-catalog-toolbar{padding:10px !important;gap:8px !important;}",
-    "  .curator-filter-bar{flex-wrap:nowrap !important;overflow-x:auto !important;-webkit-overflow-scrolling:touch;scrollbar-width:none;padding-bottom:6px;}",
-    "  .curator-filter-bar::-webkit-scrollbar,.curator-catalog-tagbar::-webkit-scrollbar{display:none;}",
-    "  .curator-filter-bar > .curator-filter-pill{flex:0 0 auto !important;white-space:nowrap !important;}",
-    "  .curator-catalog-tagbar{flex-wrap:nowrap !important;overflow-x:auto !important;-webkit-overflow-scrolling:touch;scrollbar-width:none;padding:6px 8px !important;margin:0 !important;}",
-    "  .curator-catalog-tagbar > *{flex:0 0 auto !important;white-space:nowrap !important;}",
-    "  .curator-gallery-grid{grid-template-columns:repeat(2, minmax(0, 1fr)) !important;gap:9px !important;}",
+    "}",
+    "@container curator-desk (max-width: 370px){",
+    "  div.curator-desk-root .curator-workspace-mode-tabs{grid-template-columns:repeat(2,minmax(0,1fr)) !important;gap:4px !important;}",
+    "  div.curator-desk-root .curator-workspace-mode-btn{padding:0 7px !important;gap:4px !important;}",
+    "  div.curator-desk-root .curator-workspace-mode-btn .curator-ws-mode-badge{max-width:none !important;padding:1px 6px !important;font-size:12px !important;}",
+    "}",
+    "@container curator-desk (max-width: 330px){",
+    "  .curator-summary-strip{grid-template-columns:minmax(0,1fr) !important;}",
+    "  .curator-gallery-grid{grid-template-columns:minmax(0,1fr) !important;}",
+    "}",
+    "body.is-mobile .workspace-leaf-content[data-type='bangumi-score-dashboard-view'] > .view-content.bangumi-score-dashboard-view,body.is-mobile .bangumi-score-dashboard-view.view-content{padding:6px 6px 10px !important;overflow-y:auto !important;scrollbar-gutter:auto;}",
+    "body.is-mobile .curator-desk-root{padding:4px 2px calc(118px + env(safe-area-inset-bottom, 0px)) !important;}",
+    "body.is-mobile .curator-topbar-row1{display:flex !important;flex-direction:row !important;align-items:center !important;justify-content:space-between !important;flex-wrap:nowrap !important;}",
+    "body.is-mobile .curator-topbar-actions{flex-wrap:nowrap !important;flex-shrink:0 !important;}",
+    "body.is-mobile .curator-top-btn.is-mobile-more-btn{width:32px !important;padding:0 !important;}",
+    /* v1.1.2 Priority+ 顶栏单行自适应防跳变引擎（全宽度 0px 上下跳变 + 溢出按钮实时移交「更多」菜单） */
+    ".curator-desk-root .curator-desk-topbar[data-topbar-priority='1']{box-sizing:border-box !important;width:100% !important;min-width:0 !important;padding:12px 16px !important;margin-bottom:14px !important;gap:10px !important;}",
+    ".curator-desk-topbar[data-topbar-priority='1'] .curator-topbar-row1{display:flex !important;flex-direction:row !important;align-items:center !important;justify-content:space-between !important;flex-wrap:nowrap !important;gap:14px !important;width:100% !important;min-width:0 !important;min-height:var(--curator-topbar-row1-h, 44px) !important;}",
+    ".curator-desk-topbar[data-topbar-priority='1'] .curator-brand-col{flex:0 0 auto !important;min-width:0 !important;display:flex !important;flex-direction:column !important;justify-content:center !important;}",
+    ".curator-desk-topbar[data-topbar-priority='1'] .curator-brand-kicker{display:block !important;white-space:nowrap !important;line-height:1.35 !important;}",
+    ".curator-desk-topbar[data-topbar-priority='1'] .curator-brand-title{font-size:1.3em !important;line-height:1.25 !important;white-space:nowrap !important;margin:0 !important;}",
+    ".curator-desk-topbar[data-topbar-priority='1'] .curator-topbar-actions{display:flex !important;flex-direction:row !important;align-items:center !important;justify-content:flex-end !important;flex-wrap:nowrap !important;flex-shrink:0 !important;gap:6px !important;min-width:0 !important;}",
+    ".curator-desk-topbar[data-topbar-priority='1'] .curator-top-btn{display:inline-flex !important;flex-shrink:0 !important;white-space:nowrap !important;height:32px !important;padding:0 11px !important;font-size:12.5px !important;gap:6px !important;}",
+    ".curator-desk-topbar[data-topbar-priority='1'] .curator-top-btn.is-top-hide-md,.curator-desk-topbar[data-topbar-priority='1'] .curator-top-btn.is-top-hide-sm{display:inline-flex !important;}",
+    ".curator-desk-topbar[data-topbar-priority='1'] .curator-top-btn[data-top-overflow-hidden='1']{display:none !important;}",
+    ".curator-desk-topbar[data-topbar-priority='1'][data-topbar-level='0'] .curator-top-btn-label-full{display:inline !important;}",
+    ".curator-desk-topbar[data-topbar-priority='1'][data-topbar-level='0'] .curator-top-btn-label-short{display:none !important;}",
+    ".curator-desk-topbar[data-topbar-priority='1'][data-topbar-level='0'] .curator-top-btn.is-top-compact-icon{width:auto !important;min-width:0 !important;padding:0 11px !important;gap:6px !important;}",
+    ".curator-desk-topbar[data-topbar-priority='1'][data-topbar-level='0'] .curator-top-btn.is-top-compact-icon > span{display:inline !important;}",
+    ".curator-desk-topbar[data-topbar-priority='1']:not([data-topbar-level='0']) .curator-top-btn-label-full{display:none !important;}",
+    ".curator-desk-topbar[data-topbar-priority='1']:not([data-topbar-level='0']) .curator-top-btn-label-short{display:inline !important;}",
+    ".curator-desk-topbar[data-topbar-priority='1']:not([data-topbar-level='0']) .curator-top-btn.is-top-compact-icon{width:32px !important;min-width:32px !important;padding:0 !important;gap:0 !important;}",
+    ".curator-desk-topbar[data-topbar-priority='1']:not([data-topbar-level='0']) .curator-top-btn.is-top-compact-icon > span{display:none !important;}",
+    ".curator-desk-root .curator-desk-topbar[data-topbar-priority='1'][data-topbar-level='6'],.curator-desk-root .curator-desk-topbar[data-topbar-priority='1'][data-topbar-level='8']{padding-left:10px !important;padding-right:10px !important;}",
+    ".curator-desk-root .curator-desk-topbar[data-topbar-priority='1'][data-topbar-level='7']{padding-left:8px !important;padding-right:8px !important;}",
+    ".curator-desk-topbar[data-topbar-priority='1'][data-topbar-level='6'] .curator-topbar-row1{gap:8px !important;}",
+    ".curator-desk-topbar[data-topbar-priority='1'][data-topbar-level='7'] .curator-topbar-row1{gap:6px !important;}",
+    ".curator-desk-topbar[data-topbar-priority='1'][data-topbar-level='6'] .curator-brand-kicker,.curator-desk-topbar[data-topbar-priority='1'][data-topbar-level='7'] .curator-brand-kicker,.curator-desk-topbar[data-topbar-priority='1'][data-topbar-level='8'] .curator-brand-kicker{display:none !important;}",
+    ".curator-desk-topbar[data-topbar-priority='1'][data-topbar-level='6'] .curator-brand-title{font-size:1.16em !important;}",
+    ".curator-desk-topbar[data-topbar-priority='1'][data-topbar-level='6'] .curator-topbar-actions{gap:5px !important;}",
+    ".curator-desk-topbar[data-topbar-priority='1'][data-topbar-level='6'] .curator-top-btn:not(.is-top-compact-icon){padding:0 9px !important;font-size:12px !important;gap:4px !important;}",
+    ".curator-desk-topbar[data-topbar-priority='1'][data-topbar-level='7'] .curator-brand-title{font-size:1.04em !important;}",
+    ".curator-desk-topbar[data-topbar-priority='1'][data-topbar-level='7'] .curator-topbar-actions{gap:4px !important;}",
+    ".curator-desk-topbar[data-topbar-priority='1'][data-topbar-level='7'] .curator-top-btn:not(.is-top-compact-icon){padding:0 7px !important;font-size:12px !important;gap:3px !important;}",
+    ".curator-desk-topbar[data-topbar-priority='1'][data-topbar-level='7'] .curator-top-btn.is-top-compact-icon,.curator-desk-topbar[data-topbar-priority='1'][data-topbar-level='7'] .curator-top-btn[data-ui='appearance-picker-btn']{width:30px !important;min-width:30px !important;padding:0 !important;gap:0 !important;}",
+    ".curator-desk-topbar[data-topbar-priority='1'][data-topbar-level='7'] .curator-top-btn[data-ui='appearance-picker-btn'] > span{display:none !important;}",
+    ".curator-desk-topbar[data-topbar-priority='1'][data-topbar-level='8'] .curator-topbar-row1{flex-wrap:wrap !important;gap:8px !important;}",
+    ".curator-desk-topbar[data-topbar-priority='1'][data-topbar-level='8'] .curator-brand-title{font-size:1.08em !important;}",
+    ".curator-desk-topbar[data-topbar-priority='1'][data-topbar-level='8'] .curator-topbar-actions{flex-wrap:wrap !important;justify-content:flex-start !important;gap:5px !important;max-width:100% !important;}",
+    ".curator-desk-topbar[data-topbar-priority='1'][data-topbar-level='8'] .curator-top-btn:not(.is-top-compact-icon){padding:0 9px !important;font-size:12px !important;gap:4px !important;}",
+    "body.is-mobile .curator-desk-root .curator-desk-topbar[data-topbar-priority='1']{padding:8px 10px !important;margin-bottom:8px !important;}",
+    "body.is-mobile .curator-desk-topbar[data-topbar-priority='1'] .curator-topbar-row1{min-height:34px !important;}",
+    "@media (max-width: 768px){",
     "  .bangumi-grid-ep-bar{padding:4px 5px !important;gap:3px !important;}",
     "  .bangumi-grid-ep-btn{min-width:28px !important;width:28px !important;height:28px !important;font-size:14px !important;border-radius:6px !important;}",
     "  .curator-gallery-add-tag{min-width:24px !important;width:24px !important;height:22px !important;opacity:0.92 !important;}",
     "  .curator-gallery-quiet-actions{opacity:1 !important;gap:4px !important;}",
     "  .curator-gallery-quiet-link{min-height:28px !important;padding:3px 7px !important;display:inline-flex !important;align-items:center !important;}",
-    "  .curator-desk-grid.is-watching-grid, .curator-desk-grid.is-standby-grid{grid-template-columns:1fr !important;}",
-    "  .curator-starter-desk{padding:15px 14px;}",
-    "  .curator-starter-inline-row{flex-direction:column;align-items:stretch;}",
     "  .curator-download-modal{padding:2px 0 calc(20px + env(safe-area-inset-bottom, 0px));}",
     "  .curator-dl-header.curator-dl-header-row{padding-right:28px !important;gap:8px !important;}",
     "  .curator-dl-autofollow-bar,.curator-dl-submgr-toolbar{flex-direction:column !important;align-items:stretch !important;gap:8px !important;}",
@@ -8802,19 +9523,17 @@ function getCuratorDeskStyles() {
     "  .curator-dl-ep-actions-col > button{min-height:34px !important;padding:4px 10px !important;}",
     "}",
     ".curator-download-modal.is-mobile-download .curator-dl-chips-row,.curator-download-modal.is-mobile-download .curator-dl-subgroup-bar{flex-wrap:nowrap !important;overflow-x:auto !important;-webkit-overflow-scrolling:touch;scrollbar-width:none;}",
-    ".curator-download-modal.is-mobile-download .curator-dl-chips-row > *,.curator-download-modal.is-mobile-download .curator-dl-subgroup-bar > *{flex:0 0 auto !important;white-space:nowrap !important;}",
-    /* v0.9：窄屏顶栏恰好 7 个标签时排成「4 + 3」两行，避免 3 + 3 + 1 留下孤零零的一格（重排模式除外） */
-    "@container curator-desk (min-width: 330px) and (max-width: 760px){",
-    "  div.curator-desk-root .curator-workspace-mode-tabs:not(.is-reorder-mode){grid-template-columns:repeat(12,minmax(0,1fr)) !important;}",
-    "  div.curator-desk-root .curator-workspace-mode-tabs:not(.is-reorder-mode) > .curator-workspace-mode-btn{grid-column:span 4 !important;}",
-    "  div.curator-desk-root .curator-workspace-mode-tabs:not(.is-reorder-mode) > .curator-workspace-mode-btn:first-child:nth-last-child(7),",
-    "  div.curator-desk-root .curator-workspace-mode-tabs:not(.is-reorder-mode) > .curator-workspace-mode-btn:first-child:nth-last-child(7) ~ .curator-workspace-mode-btn:nth-child(-n+4){grid-column:span 3 !important;}",
-    "}"
+    ".curator-download-modal.is-mobile-download .curator-dl-chips-row > *,.curator-download-modal.is-mobile-download .curator-dl-subgroup-bar > *{flex:0 0 auto !important;white-space:nowrap !important;}"
   ].join("\n");
 }
 
 module.exports = {
   extractEditionInfo,
+  isExposedActionVisible,
+  getTopbarOverflowHiddenMap,
+  calcTopbarRequiredWidth,
+  computeTopbarPriorityLevel,
+  buildDashboardMoreMenuPlan,
   computeDeskMetrics,
   computeLocalUpdatedItems,
   collectAvailableSeasons,

@@ -95,6 +95,7 @@ const {
   tryRequireNode,
   isDesktopNodeAvailable,
   isMobileEnv,
+  openExternalUrlInSystemBrowser,
   canSafelyAutoReconcileVaultFolder
 } = require("./platform-env.js");
 const {
@@ -162,6 +163,13 @@ function getNasMediaBridgeService() {
     _cachedNasMediaBridgeService = require("./nas-media-bridge-service.js");
   }
   return _cachedNasMediaBridgeService;
+}
+let _cachedInstantWatchRouterService = null;
+function getInstantWatchRouterService() {
+  if (!_cachedInstantWatchRouterService) {
+    _cachedInstantWatchRouterService = require("./instant-watch-router-service.js");
+  }
+  return _cachedInstantWatchRouterService;
 }
 let _cachedGamePlaytimeTrackerService = null;
 function getGamePlaytimeTrackerService() {
@@ -261,7 +269,18 @@ var DEFAULT_SETTINGS = {
     userId: "",
     serverName: "",
     serverId: "",
+    rootPath: "/",
+    authMode: "token",
+    username: "",
+    password: "",
+    mobilePlayer: "vlc",
     lastTestedAtMs: 0
+  },
+  instantWatch: {
+    defaultActionMode: "smart",
+    checkInPromptEnabled: true,
+    perAnimeOverrides: {},
+    customTemplates: []
   },
   batchLastUserId: "",
   batchCreateDownloadFolder: false,
@@ -657,6 +676,10 @@ var BangumiScoreDashboardView = class extends ItemView {
         el.remove();
       });
       this.contentEl.querySelectorAll(".bm7-root, .curator-desk-root").forEach((el) => {
+        if (el._bm7SectionChoreo && typeof el._bm7SectionChoreo.cancelAll === "function") {
+          try { el._bm7SectionChoreo.cancelAll(); } catch (_) {}
+          el._bm7SectionChoreo = null;
+        }
         if (el._roxyRigCtrl && typeof el._roxyRigCtrl.destroy === "function") {
           try { el._roxyRigCtrl.destroy(); } catch (_) {}
           el._roxyRigCtrl = null;
@@ -1756,11 +1779,30 @@ var BangumiManagerPlugin = class extends Plugin {
     } else {
       this._biliLiveUnloaded = false;
     }
+    try {
+      const watchSvc = getInstantWatchRouterService();
+      if (watchSvc) {
+        if (typeof watchSvc.installWatchReturnPromptListeners === "function") {
+          watchSvc.installWatchReturnPromptListeners(this);
+        }
+        if (typeof watchSvc.warmupOnairMapInBackground === "function") {
+          clearTimeout(this._instantWatchWarmupTimer);
+          this._instantWatchWarmupTimer = setTimeout(() => {
+            if (this.unloaded) return;
+            watchSvc.warmupOnairMapInBackground(this).catch(() => {});
+          }, 1800);
+        }
+      }
+    } catch (_) {}
   }
   onunload() {
     this.unloaded = true;
+    clearTimeout(this._instantWatchWarmupTimer);
     this._biliLiveUnloaded = true;
     bilibiliLiveService.stopBilibiliLiveMonitor(this);
+    if (_cachedInstantWatchRouterService && typeof _cachedInstantWatchRouterService.uninstallWatchReturnPromptListeners === "function") {
+      _cachedInstantWatchRouterService.uninstallWatchReturnPromptListeners(this);
+    }
     if (_cachedMediaCompanionCore) {
       _cachedMediaCompanionCore.stopAnimeCompanionService(this);
     }
@@ -1818,7 +1860,7 @@ var BangumiManagerPlugin = class extends Plugin {
       }
       if (document.body) {
         document.body
-          .querySelectorAll(":scope > .bm7-drawer, :scope > .bm7-portal-host, :scope > .bangumi-3d-wrapper, :scope > .bm100-atl-layer")
+          .querySelectorAll(":scope > .bm7-drawer, :scope > .bm7-portal-host, :scope > .bangumi-3d-wrapper, :scope > .bm100-atl-layer, :scope > .bm11-watch-drawer, :scope > .bm11-floating-bar")
           .forEach((el) => el.remove());
         document.body.classList.remove("bangumi-3d-mobile-active");
       }
@@ -1870,12 +1912,31 @@ var BangumiManagerPlugin = class extends Plugin {
       }
     } catch (_) {}
 
-    if (this._settingTab && spotlightQuery) {
-      this._settingTab._savedSpotlightQuery = String(spotlightQuery);
-      this._settingTab._savedFocusSectionKey = "all";
-      this._settingTab._savedFocusIntentKey = "all";
+    const cleanAnchor = String(anchorId || "").trim();
+    if (this._settingTab) {
+      if (cleanAnchor === "nas-bridge" || cleanAnchor === "cloud-guide" || spotlightQuery === "cloud-guide") {
+        this._settingTab._savedFocusTargetAnchor = "nas-bridge";
+        this._settingTab._savedSpotlightQuery = "";
+        this._settingTab._savedFocusSectionKey = "all";
+        this._settingTab._savedFocusIntentKey = "all";
+        this._settingTab._savedFocusOnlyMode = false;
+      } else if (cleanAnchor === "bangumi-sync") {
+        this._settingTab._savedFocusTargetAnchor = "bangumi-sync";
+        this._settingTab._savedSpotlightQuery = "";
+        this._settingTab._savedFocusSectionKey = "all";
+        this._settingTab._savedFocusIntentKey = "all";
+        this._settingTab._savedFocusOnlyMode = false;
+      } else if (spotlightQuery) {
+        this._settingTab._savedFocusTargetAnchor = "";
+        this._settingTab._savedSpotlightQuery = String(spotlightQuery);
+        this._settingTab._savedFocusSectionKey = "all";
+        this._settingTab._savedFocusIntentKey = "all";
+      } else {
+        this._settingTab._savedFocusTargetAnchor = cleanAnchor;
+      }
     }
-    this._pendingSettingAnchorId = String(anchorId || "").trim();
+    this._pendingCloudGuideTarget = Boolean(spotlightQuery === "cloud-guide" || cleanAnchor === "cloud-guide");
+    this._pendingSettingAnchorId = cleanAnchor === "cloud-guide" ? "nas-bridge" : cleanAnchor;
 
     const pluginId = this.manifest?.id || "bangumi-manager";
     const openTabNow = () => {
@@ -1910,7 +1971,9 @@ var BangumiManagerPlugin = class extends Plugin {
             this.app?.setting?.containerEl?.ownerDocument ||
             (typeof document !== "undefined" ? document : null);
           let el = targetDoc
-            ? targetDoc.querySelector(`[data-bgm-setting-anchor="${targetAnchor}"]`)
+            ? (this._pendingCloudGuideTarget
+                ? targetDoc.querySelector('[data-bgm-setting-anchor="cloud-guide"]')
+                : null) || targetDoc.querySelector(`[data-bgm-setting-anchor="${targetAnchor}"]`)
             : null;
           if (!el && attempt < 4) {
             if (attempt === 1) {
@@ -1924,10 +1987,12 @@ var BangumiManagerPlugin = class extends Plugin {
             return;
           }
           if (el) {
+            this._pendingSettingAnchorId = "";
+            this._pendingCloudGuideTarget = false;
             if (targetDoc?.defaultView && typeof targetDoc.defaultView.focus === "function") {
               try { targetDoc.defaultView.focus(); } catch (_) {}
             }
-            el.scrollIntoView({ behavior: "smooth", block: "center" });
+            el.scrollIntoView({ behavior: "smooth", block: "start" });
             el.classList.remove("bgm-section-pulse-highlight");
             void el.offsetWidth;
             el.classList.add("bgm-section-pulse-highlight");
@@ -7524,6 +7589,21 @@ if (this.settings.seasonViewMode === "current") {
         });
       }
 
+      if (updates.watchUrl !== undefined) {
+        const cleanW = String(updates.watchUrl || "").trim();
+        const watchLineRx = /^(\*\*观看网址\s*[：:]?\s*\*\*\s*[：:]?).*$/m;
+        if (watchLineRx.test(newContent)) {
+          newContent = newContent.replace(watchLineRx, () => `**观看网址**： ${cleanW}`);
+        } else if (cleanW) {
+          const folderRx = /^(\*\*本地文件夹[^\r\n]*)$/m;
+          if (folderRx.test(newContent)) {
+            newContent = newContent.replace(folderRx, (_, fl) => `${fl}\n**观看网址**： ${cleanW}`);
+          } else {
+            newContent = updateFrontmatterField(newContent, "观看网址", cleanW);
+          }
+        }
+      }
+
       // 若在桌面端调整了已看集数或下载目录，单次落盘内同步更新「本地更新状态」与信息卡表格，避免延后二次写盘引起页面跳变
       if ((updates.watchedEpisodes !== undefined || updates.downloadPath !== undefined) && isDesktopNodeAvailable()) {
         const parsedMid = parseFrontmatter(newContent);
@@ -7631,6 +7711,9 @@ if (this.settings.seasonViewMode === "current") {
       }
       if (updates.downloadPath !== undefined) {
         item.downloadPath = updates.downloadPath;
+      }
+      if (updates.watchUrl !== undefined) {
+        item.watchUrl = String(updates.watchUrl || "").trim();
       }
       if (updates.addTag || updates.removeTag) {
         const parsedAfter = parseFrontmatter(newContent);
@@ -8668,10 +8751,7 @@ if (this.settings.seasonViewMode === "current") {
                     iframe?.getAttribute("src") || "";
 
                   if (currentUrl) {
-                    window.open(
-                      currentUrl,
-                      "_blank"
-                    );
+                    openExternalUrlInSystemBrowser(currentUrl);
                   }
 
                   return;
@@ -8910,7 +8990,7 @@ if (this.settings.seasonViewMode === "current") {
       return;
     }
 
-    window.open(url, "_blank");
+    openExternalUrlInSystemBrowser(url);
   }
 
   async openNetabaNoteManager() {
@@ -9535,11 +9615,10 @@ var ManagerRibbonModal = class extends Modal {
           return;
         }
 
-        window.open(
+        openExternalUrlInSystemBrowser(
           "https://bangumi.tv/anime/list/" +
           userId +
-          "/collect?orderby=rate",
-          "_blank"
+          "/collect?orderby=rate"
         );
       }
     );

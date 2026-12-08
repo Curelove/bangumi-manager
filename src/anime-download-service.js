@@ -11,6 +11,7 @@ const {
   tryRequireNode,
   isDesktopNodeAvailable,
   isMobileEnv,
+  openExternalUrlInSystemBrowser,
   normalizeUnicodeNfc,
   pickNativeFolderOnDesktop,
   crossPlatformPath: path,
@@ -7836,7 +7837,7 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
         openWebBtn.title = "在浏览器中打开 www.comicat.org 搜索结果页";
         openWebBtn.onclick = () => {
           const kw = this.keywordInput.value.trim() || this.item?.name || "";
-          window.open(buildComicatSearchUrl(kw, this.baseUrl));
+          openExternalUrlInSystemBrowser(buildComicatSearchUrl(kw, this.baseUrl));
         };
 
         if (!this.isMobileMode) {
@@ -7863,7 +7864,7 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
       customWebBtn.title = "在备用下载网站（如蜜柑计划/动漫花园）中搜索该动画";
       customWebBtn.onclick = () => {
         const kw = this.keywordInput.value.trim() || this.item?.name || "";
-        window.open(buildCustomSearchUrl(this.plugin, kw));
+        openExternalUrlInSystemBrowser(buildCustomSearchUrl(this.plugin, kw));
       };
 
       this.chipsRow = searchBox.createDiv("curator-dl-chips-row");
@@ -9206,7 +9207,7 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
           });
           v07Core.setBtnIconLabel(dlQbBtn, "external", "前往官网下载 qBittorrent", 13);
           dlQbBtn.onclick = () => {
-            window.open(OFFICIAL_QBITTORRENT_URL);
+            openExternalUrlInSystemBrowser(OFFICIAL_QBITTORRENT_URL);
           };
           appendSwitchDownloaderBtn(qbActions);
         }
@@ -9762,7 +9763,7 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
         v07Core.setBtnIconLabel(torBtn, "file", "种子", 13);
         torBtn.title = "下载 .torrent 种子文件";
         torBtn.onclick = () => {
-          window.open(targetItem.torrentUrl);
+          openExternalUrlInSystemBrowser(targetItem.torrentUrl);
         };
       }
 
@@ -9773,7 +9774,7 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
         pageBtn.appendChild(v07Core.icon("external", 13));
         pageBtn.title = "打开资源发布详情页";
         pageBtn.onclick = () => {
-          window.open(targetItem.link);
+          openExternalUrlInSystemBrowser(targetItem.link);
         };
       }
     }

@@ -31,6 +31,7 @@
 "use strict";
 
 const { Notice } = require("obsidian");
+const { openExternalUrlInSystemBrowser } = require("./platform-env.js");
 const {
   h,
   clear,
@@ -510,6 +511,17 @@ const CSS = String.raw`
   .bm9rc-trow{grid-template-columns:44px minmax(0,1fr) 42px;column-gap:8px;}
   .bm9rc-slab span{display:none;}
 }
+@container bm9rc (max-width: 420px){
+  .bm9rc-src-group{grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;}
+  .bm9rc-fgroup{flex-wrap:wrap;gap:6px;}
+  .bm9rc-flabel{width:auto;min-width:44px;}
+  .bm9rc-fgroup .bm9rc-seg{flex:1 1 100%;flex-wrap:wrap;overflow-x:visible;gap:3px;}
+  .bm9rc-tabs{grid-template-columns:repeat(2,minmax(0,1fr));}
+  .bm9rc .bm9rc-row{grid-template-columns:18px 28px minmax(0,1fr) 48px;column-gap:6px;}
+  .bm9rc-thumb{width:28px;}
+  .bm9rc-hrow,.bm9rc-haxis{grid-template-columns:40px minmax(0,1fr) 56px;gap:6px;}
+  .bm9rc-trow{grid-template-columns:38px minmax(0,1fr) 40px;column-gap:6px;}
+}
 /* 详情抽屉按自身宽度收紧（右栏较窄的中窄窗、手机底部抽屉） */
 @container bm9rcd (max-width: 480px){
   .bm9rc-shead{grid-template-columns:52px minmax(0,1fr);grid-template-areas:"cover title" "cover big" "chips chips";column-gap:12px;row-gap:6px;padding:14px 14px 10px;}
@@ -952,9 +964,7 @@ function renderRatingCompareWorkspace(container, ctx = {}) {
     typeof ctx.openExternal === "function"
       ? ctx.openExternal
       : (u) => {
-          try {
-            window.open(u, "_blank");
-          } catch (_) {}
+          openExternalUrlInSystemBrowser(u);
         };
   const notifyBadges = (src) => {
     if (typeof ctx.onPreferredSourceChanged !== "function") return;

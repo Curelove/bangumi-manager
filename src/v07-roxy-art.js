@@ -1225,6 +1225,9 @@ const ROXY_V8_CSS = String.raw`
 `;
 
 module.exports = {
+  ROXY_RADICAL_POOL,
+  ensureRoxyWaveFilterDefs,
+  buildSerpentBezierPath,
   roxyLineArtMarkup,
   roxyDeskVignetteMarkup,
   buildRoxyReadingNotes,

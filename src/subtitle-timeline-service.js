@@ -79,7 +79,13 @@ function ensureSubtitleLearningSettings(plugin) {
     plugin.settings.subtitleLearning && typeof plugin.settings.subtitleLearning === "object"
       ? plugin.settings.subtitleLearning
       : {};
-  const norm = {
+  const target =
+    plugin.settings.subtitleLearning &&
+    typeof plugin.settings.subtitleLearning === "object" &&
+    !Array.isArray(plugin.settings.subtitleLearning)
+      ? plugin.settings.subtitleLearning
+      : (plugin.settings.subtitleLearning = {});
+  Object.assign(target, {
     enabled: raw.enabled === true,
     ankiConnectUrl: String(raw.ankiConnectUrl || DEFAULT_SUBTITLE_LEARNING_SETTINGS.ankiConnectUrl).trim() || DEFAULT_SUBTITLE_LEARNING_SETTINGS.ankiConnectUrl,
     ankiDeckName: String(raw.ankiDeckName || DEFAULT_SUBTITLE_LEARNING_SETTINGS.ankiDeckName).trim() || DEFAULT_SUBTITLE_LEARNING_SETTINGS.ankiDeckName,
@@ -89,9 +95,8 @@ function ensureSubtitleLearningSettings(plugin) {
       DEFAULT_SUBTITLE_LEARNING_SETTINGS.markdownFlashcardFolder,
     includeAudioClip: raw.includeAudioClip !== false,
     includeFrameScreenshot: raw.includeFrameScreenshot !== false
-  };
-  plugin.settings.subtitleLearning = norm;
-  return norm;
+  });
+  return target;
 }
 
 function sanitizeVaultFileStem(rawName, fallback = "anime") {

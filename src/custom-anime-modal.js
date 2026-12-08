@@ -1198,16 +1198,25 @@ class CustomAnimeModal extends Modal {
     const domRoot = ownerDoc.querySelector(".bm7-root") || document.querySelector(".bm7-root");
     const activeTheme = (domRoot && domRoot.getAttribute("data-bm7-theme")) || appearance.theme || "follow";
     const activeMotion = (domRoot && domRoot.getAttribute("data-bm7-motion")) || (appearance.motion ? "on" : "off");
+    const activeTier =
+      (domRoot && domRoot.getAttribute("data-bm7-motion-tier")) ||
+      appearance.motionLevel ||
+      (activeMotion === "off" ? "off" : "full");
+    const activeCelFx = (domRoot && domRoot.getAttribute("data-bm8-cel-fx")) || appearance.celFx || "prism";
 
     this.modalEl.classList.add("bm-custom-anime-modal-container", "bm7-root");
     this.modalEl.setAttribute("data-bm7-theme", activeTheme);
     this.modalEl.setAttribute("data-bm7-motion", activeMotion);
+    this.modalEl.setAttribute("data-bm7-motion-tier", activeTier);
+    this.modalEl.setAttribute("data-bm8-cel-fx", activeCelFx);
     this.contentEl.classList.add("bm-custom-anime-content");
     this.contentEl.empty();
 
     const shell = this.contentEl.createDiv("bm-ca-shell bm7-root");
     shell.setAttribute("data-bm7-theme", activeTheme);
     shell.setAttribute("data-bm7-motion", activeMotion);
+    shell.setAttribute("data-bm7-motion-tier", activeTier);
+    shell.setAttribute("data-bm8-cel-fx", activeCelFx);
     this.shell = shell;
 
     // 1. 顶部标题区

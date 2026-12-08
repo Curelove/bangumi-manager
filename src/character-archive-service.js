@@ -8,6 +8,7 @@ const {
   tryRequireNode,
   isDesktopNodeAvailable,
   isMobileEnv,
+  openExternalUrlInSystemBrowser,
   writeVaultBinaryFile
 } = require("./platform-env.js");
 
@@ -2872,7 +2873,7 @@ function openMoegirlBrowserExtractModal(plugin, initialName, onExtracted, option
         const openUrl = /^https?:\/\//i.test(raw)
           ? raw
           : `https://moegirl.uk/${encodeURIComponent(pageTitle)}`;
-        window.open(openUrl, "_blank");
+        openExternalUrlInSystemBrowser(openUrl);
       };
 
       if (webview) {
@@ -6280,7 +6281,7 @@ function openCharacterDetailModal(plugin, charRecord, vaultAnimeByTitle, onFullR
             charRecord.moegirlUrl && charRecord.moegirlUrl.includes("moegirl.uk")
               ? charRecord.moegirlUrl
               : `https://moegirl.uk/${encodeURIComponent(charRecord.name)}`;
-          window.open(url, "_blank");
+          openExternalUrlInSystemBrowser(url);
         };
 
         const closeBtn = footer.createEl("button", {
@@ -7396,7 +7397,7 @@ function renderCharacterAddDrawer(plugin, container, vaultAnimeItems, options) {
         profileDraft.moegirlUrl && profileDraft.moegirlUrl.includes("moegirl.uk")
           ? profileDraft.moegirlUrl
           : `https://moegirl.uk/${encodeURIComponent(targetName)}`;
-      window.open(url, "_blank");
+      openExternalUrlInSystemBrowser(url);
     };
 
     const webExtractMoeBtn = moeQuickLinks.createEl("button", {
@@ -9166,11 +9167,11 @@ function renderCharacterGallerySection(
               ch.moegirlUrl && ch.moegirlUrl.includes("moegirl.uk")
                 ? ch.moegirlUrl
                 : `https://moegirl.uk/${encodeURIComponent(ch.name)}`;
-            window.open(url, "_blank");
+            openExternalUrlInSystemBrowser(url);
           });
           if (ch.bgmUrl) {
             addItem("link", "打开 Bangumi 角色页", () => {
-              window.open(ch.bgmUrl, "_blank");
+              openExternalUrlInSystemBrowser(ch.bgmUrl);
             });
           }
           addItem("trash", "移除该位角色", () => {

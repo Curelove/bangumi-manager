@@ -21,7 +21,8 @@ const {
   pluginAssetExists,
   getPluginAssetResourceUrl,
   pickNativeFolderOnDesktop,
-  getNativeFilePathCrossPlatform
+  getNativeFilePathCrossPlatform,
+  openExternalUrlInSystemBrowser
 } = require("./platform-env");
 const {
   updateFrontmatterField,
@@ -1170,7 +1171,10 @@ module.exports = function createSettingsTabClass({
     ["侧边胶囊", "手札胶囊", "桌面侧边手札胶囊", "capsule"],
     ["游戏时长", "游玩时长", "后台守卫", "离线记录", "开机自启", "playtime"],
     ["b站", "bilibili", "哔哩哔哩"],
-    ["直播", "直播间", "开播"]
+    ["直播", "直播间", "开播"],
+    ["在线观看", "即点即看", "云盘", "网盘", "串流", "换源"],
+    ["openlist", "alist", "webdav", "emby", "jellyfin", "nas"],
+    ["animeko", "kazumi", "vlc", "infuse", "nplayer", "mpv"]
   ];
 
   // 单向精准功能词映射：输入具体软件或俗称时，仅向标题/控件中对应的窄功能词扩展，不反向扩散、不扫长段描述
@@ -1181,8 +1185,8 @@ module.exports = function createSettingsTabClass({
     dandanplay: ["播放器"],
     pot: ["播放器", "观片伴随"],
     potplayer: ["播放器", "观片伴随", "看番侧边胶囊"],
-    mpv: ["播放器", "观片伴随", "看番侧边胶囊"],
-    vlc: ["播放器"],
+    mpv: ["播放器", "观片伴随", "看番侧边胶囊", "移动端默认串流播放器"],
+    vlc: ["播放器", "在线观看与云端媒体协同", "移动端默认串流播放器", "VLC"],
     mpc: ["播放器"],
     "空降": ["播放器", "观片手札"],
     "时间码": ["播放器", "观片手札"],
@@ -1225,10 +1229,15 @@ module.exports = function createSettingsTabClass({
     "快照": ["markdown 番剧档案馆"],
     "悬浮": ["桌面侧边手札胶囊", "侧边窄条", "看番侧边胶囊"],
     "悬浮窗": ["桌面侧边手札胶囊", "侧边窄条", "看番侧边胶囊"],
-    "伴随": ["观片伴随", "看番侧边胶囊", "断点"],
-    "看番": ["观片伴随", "看番侧边胶囊", "断点", "看完判定"],
+    "伴随": ["观片伴随", "看番侧边胶囊", "断点", "回溯", "动图"],
+    "看番": ["观片伴随", "看番侧边胶囊", "断点", "看完判定", "动图"],
     "断点": ["观片伴随", "看番侧边胶囊", "续播断点"],
     "暂停": ["展开看番侧边胶囊时自动暂停视频", "观片伴随"],
+    "动图": ["动态片段", "回溯", "WebP", "GIF", "MP4", "观片伴随"],
+    gif: ["动态片段", "回溯", "WebP", "GIF", "MP4", "观片伴随"],
+    webp: ["动态片段", "回溯", "WebP", "GIF", "MP4", "观片伴随"],
+    "快捷键": ["观片伴随", "看番侧边胶囊", "静帧", "动态片段", "提交"],
+    "远程": ["弹弹play", "远程访问", "观片伴随"],
     "后台": ["离线后台守卫", "游戏时长", "统一后台进程感知"],
     "离线": ["离线后台守卫", "游戏时长"],
     "自启": ["开机自动启动", "离线后台守卫"],
@@ -1241,24 +1250,40 @@ module.exports = function createSettingsTabClass({
     "台词": ["剧集台词单", "台词闪卡", "AnkiConnect"],
     "闪卡": ["台词闪卡", "AnkiConnect", "剧集台词单"],
     anki: ["AnkiConnect", "台词闪卡", "剧集台词单"],
-    nas: ["NAS 媒体库轻量只读桥接", "Emby", "Jellyfin", "串流"],
-    emby: ["NAS 媒体库轻量只读桥接", "Emby", "Jellyfin"],
-    jellyfin: ["NAS 媒体库轻量只读桥接", "Jellyfin", "Emby"],
-    "串流": ["NAS 媒体库轻量只读桥接", "Emby", "Jellyfin"]
+    nas: ["在线观看与云端媒体协同", "OpenList", "WebDAV", "Emby", "Jellyfin", "串流"],
+    emby: ["在线观看与云端媒体协同", "Emby", "Jellyfin"],
+    jellyfin: ["在线观看与云端媒体协同", "Jellyfin", "Emby"],
+    openlist: ["在线观看与云端媒体协同", "OpenList", "WebDAV", "云盘", "网盘"],
+    alist: ["在线观看与云端媒体协同", "OpenList", "WebDAV", "云盘", "网盘"],
+    webdav: ["在线观看与云端媒体协同", "WebDAV", "OpenList", "云盘"],
+    animeko: ["在线观看与云端媒体协同", "默认直跳偏好", "Animeko", "Kazumi", "换源"],
+    kazumi: ["在线观看与云端媒体协同", "默认直跳偏好", "Kazumi", "Animeko", "换源"],
+    infuse: ["在线观看与云端媒体协同", "移动端默认串流播放器", "Infuse", "VLC"],
+    nplayer: ["在线观看与云端媒体协同", "移动端默认串流播放器", "nPlayer", "VLC"],
+    "在线": ["在线观看与云端媒体协同", "即点即看", "默认直跳偏好", "个人网址模板"],
+    "换源": ["在线观看与云端媒体协同", "默认直跳偏好", "个人网址模板"],
+    "模板": ["在线观看与云端媒体协同", "个人网址模板"],
+    "映射": ["在线观看与云端媒体协同", "官方放送源映射", "bangumi-data"],
+    "云盘": ["在线观看与云端媒体协同", "OpenList", "WebDAV", "NAS"],
+    "串流": ["在线观看与云端媒体协同", "OpenList", "WebDAV", "Emby", "Jellyfin"]
   };
 
   // 按用户常见需求跨章汇总（不改动原始页面章节结构）
   const SETTINGS_INTENT_GROUPS = [
     {
       key: "intent-play",
-      label: "播放本地视频",
-      hint: "本地动画目录、视频播放器联动、观片伴随胶囊、NAS 轻量只读桥接、FFmpeg 与本地视频更新检查",
+      label: "播放与在线观看",
+      hint: "本地动画目录、播放器联动、即点即看在线源与云盘（B站映射 / Animeko·Kazumi / OpenList·WebDAV·NAS）",
       match: (rec) => {
         const n = rec.origNameText || "";
+        const d = rec.origDescText || "";
         if (/季度视图策略/.test(n)) return false;
         return (
           rec.sectionTitle === "本地播放与状态检查" ||
-          /本地动画根目录|新下载默认保存目录|本地视频关联|FFmpeg|本地视频播放器|自定义视频播放器|立即检查全部本地状态|观片手札图片目录|观片伴随|看番侧边胶囊|自动暂停|断点|看完判定|统一后台进程感知|剧集台词单|台词闪卡|AnkiConnect|NAS|Emby|Jellyfin|服务器地址|API 密钥|用户 ID/.test(n)
+          /本地动画根目录|新下载默认保存目录|本地视频关联|FFmpeg|本地视频播放器|自定义视频播放器|立即检查全部本地状态|观片手札图片目录|观片伴随|看番侧边胶囊|自动暂停|断点|看完判定|统一后台进程感知|弹弹play 远程访问|动态片段|快捷键|手札提交|剧集台词单|台词闪卡|AnkiConnect|NAS|Emby|Jellyfin|OpenList|WebDAV|在线观看|云端媒体|Animeko|Kazumi|服务器地址|API 密钥|用户 ID/.test(
+            n
+          ) ||
+          /在线观看与云端媒体协同/.test(d)
         );
       }
     },
@@ -1420,10 +1445,28 @@ module.exports = function createSettingsTabClass({
     return { matched: true, score: totalScore, matchedTokens: Array.from(new Set(matchedTokens)) };
   }
 
+  const SETTINGS_DEEP_FOCUS_META = {
+    "nas-bridge": {
+      label: "在线观看与云端协同（私有云盘 / 媒体库 / 正版映射）",
+      matchesEl: (el) =>
+        Boolean(
+          el &&
+            (el.dataset?.bgmSettingAnchor === "nas-bridge" ||
+              el.dataset?.settingsGroup === "nas-bridge" ||
+              (typeof el.querySelector === "function" &&
+                el.querySelector('[data-bgm-setting-anchor="cloud-guide"]')))
+        )
+    },
+    "bangumi-sync": {
+      label: "Bangumi 账号双向同步与个人令牌",
+      matchesEl: (el) => Boolean(el && el.dataset?.bgmSettingAnchor === "bangumi-sync")
+    }
+  };
+
   function ensureSettingsSpotlightStyles(doc) {
     const targetDoc = doc || (typeof document !== "undefined" ? document : null);
     if (!targetDoc || !targetDoc.head) return;
-    const STYLE_VER = "0.9.5-settings-ia-v2";
+    const STYLE_VER = "1.1.2-settings-ia-r3";
     let styleEl = targetDoc.getElementById("bangumi-settings-spotlight-styles");
     if (styleEl && styleEl.dataset.bgmVer === STYLE_VER) return;
     if (!styleEl) {
@@ -1433,7 +1476,9 @@ module.exports = function createSettingsTabClass({
     }
     styleEl.dataset.bgmVer = STYLE_VER;
     styleEl.textContent = [
-      ".bgm-settings-sticky-hud{position:sticky;top:-18px;z-index:35;margin:-8px -8px 16px -8px;padding:12px 14px 10px;border-radius:11px;border:1px solid color-mix(in srgb, #8f683d 34%, var(--background-modifier-border));background:color-mix(in srgb, var(--background-primary) 92%, #f6efe3 8%);backdrop-filter:blur(10px);box-shadow:0 8px 24px rgba(28,20,12,0.09);display:flex;flex-direction:column;gap:9px;}",
+      ".bgm-settings-top-hud-mount{position:sticky;top:-32px;z-index:35;padding:12px 0 6px;margin:-12px -8px 10px -8px;background:var(--background-primary);}",
+      ".bgm-settings-sticky-hud{margin:0;padding:12px 14px 10px;border-radius:11px;border:1px solid color-mix(in srgb, #8f683d 34%, var(--background-modifier-border));background:color-mix(in srgb, var(--background-primary) 94%, #f6efe3 6%);backdrop-filter:blur(10px);box-shadow:0 8px 24px rgba(28,20,12,0.09);display:flex;flex-direction:column;gap:9px;}",
+      "[data-bgm-setting-anchor='cloud-guide'],[data-bgm-setting-anchor='nas-bridge']{scroll-margin-top:220px;}",
       ".bgm-settings-hud-top{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;}",
       ".bgm-settings-hud-brand{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;}",
       ".bgm-settings-hud-title{margin:0 !important;font-size:1.22em !important;font-weight:800 !important;color:var(--text-normal);}",
@@ -1467,6 +1512,14 @@ module.exports = function createSettingsTabClass({
       ".bgm-settings-intent-bar strong{color:var(--text-normal);font-weight:700;}",
       ".bgm-settings-intent-reset{appearance:none !important;-webkit-appearance:none !important;box-shadow:none !important;height:auto !important;min-height:24px !important;padding:2px 8px !important;border-radius:6px !important;border:1px solid color-mix(in srgb, #8f683d 34%, transparent) !important;background:transparent !important;color:#8f683d !important;font-size:12px !important;font-weight:600;cursor:pointer;white-space:nowrap;}",
       ".bgm-settings-intent-reset:hover{background:rgba(143,104,61,0.12) !important;}",
+      ".bgm-settings-focus-banner{display:none;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:9px 12px;border-radius:9px;border:1px solid color-mix(in srgb, #8f683d 48%, var(--background-modifier-border));background:color-mix(in srgb, #8f683d 11%, var(--background-primary));font-size:12.5px;color:var(--text-normal);line-height:1.5;}",
+      ".bgm-settings-focus-banner.is-visible{display:flex;}",
+      ".bgm-settings-focus-banner.is-lazy-banner{margin:10px 0 12px;}",
+      ".bgm-settings-focus-banner-text{flex:1 1 240px;min-width:0;}",
+      ".bgm-settings-focus-banner-text strong{color:#8f683d;font-weight:760;}",
+      ".bgm-settings-focus-reset-btn{appearance:none !important;-webkit-appearance:none !important;box-shadow:none !important;height:auto !important;min-height:28px !important;padding:4px 11px !important;border-radius:7px !important;border:1px solid #8f683d !important;background:#8f683d !important;color:#fffdf9 !important;font-size:12px !important;font-weight:700 !important;cursor:pointer;white-space:nowrap;flex-shrink:0;}",
+      ".bgm-settings-focus-reset-btn:hover{filter:brightness(1.07);}",
+      ".is-bgm-focused-target{border-color:color-mix(in srgb, #8f683d 56%, var(--background-modifier-border)) !important;box-shadow:0 0 0 2px rgba(143,104,61,0.16);}",
       ".bgm-settings-search-hidden{display:none !important;}",
       ".setting-item.is-bgm-search-match{border-left:3px solid #8f683d !important;padding-left:10px !important;background:color-mix(in srgb, #8f683d 5%, transparent);border-radius:6px;}",
       ".bgm-settings-root-container .setting-item .setting-item-name.has-bgm-crumb{display:flex;flex-wrap:wrap;align-items:center;gap:4px 7px;}",
@@ -1506,7 +1559,35 @@ module.exports = function createSettingsTabClass({
       ".bgm-nas-fold-pill.is-on{color:var(--interactive-accent);border-color:color-mix(in srgb,var(--interactive-accent) 42%,var(--background-modifier-border));}",
       ".bgm-nas-fold-caret{font-size:12px;font-weight:600;color:var(--text-muted);white-space:nowrap;}",
       ".bgm-nas-fold-drawer[open] .bgm-nas-fold-summary{border-bottom:1px solid var(--background-modifier-border);}",
-      ".bgm-nas-fold-body{padding:6px 14px 12px;background:var(--background-primary);}",
+      ".bgm-nas-fold-body{padding:10px 14px 14px;background:var(--background-primary);display:flex;flex-direction:column;gap:12px;}",
+      ".bgm-nas-subcard{padding:10px 13px 6px;border-radius:10px;border:1px solid var(--background-modifier-border);background:color-mix(in srgb,var(--background-secondary) 52%,var(--background-primary));}",
+      ".bgm-nas-subhead{font-size:12.6px;font-weight:700;color:var(--text-normal);margin-bottom:4px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;}",
+      ".bgm-nas-subdesc{font-size:12px;line-height:1.58;color:var(--text-muted);margin:0 0 8px;}",
+      ".bgm-sync-cf-note{margin:4px 0 12px;padding:8px 12px;border-radius:8px;border-left:3px solid var(--interactive-accent);background:color-mix(in srgb,var(--interactive-accent) 7%,var(--background-secondary));font-size:12px;line-height:1.58;color:var(--text-muted);}",
+      ".bgm-nas-guide-bar{margin:2px 0 10px;padding:8px 11px;border-radius:9px;border:1px solid color-mix(in srgb,var(--interactive-accent) 28%,var(--background-modifier-border));background:color-mix(in srgb,var(--interactive-accent) 5%,var(--background-primary));display:flex;align-items:center;justify-content:space-between;gap:8px 12px;flex-wrap:wrap;}",
+      ".bgm-nas-guide-bar-text{font-size:12px;line-height:1.5;color:var(--text-muted);flex:1 1 220px;min-width:0;}",
+      ".bgm-nas-guide-toggle-btn{appearance:none !important;-webkit-appearance:none !important;box-shadow:none !important;height:auto !important;min-height:28px !important;padding:4px 11px !important;border-radius:7px !important;border:1px solid color-mix(in srgb,var(--interactive-accent) 44%,var(--background-modifier-border)) !important;background:var(--background-primary) !important;color:var(--interactive-accent) !important;font-size:12px !important;font-weight:650 !important;cursor:pointer;white-space:nowrap;flex-shrink:0;transition:background .14s ease,border-color .14s ease;}",
+      ".bgm-nas-guide-toggle-btn:hover{background:color-mix(in srgb,var(--interactive-accent) 12%,var(--background-primary)) !important;border-color:var(--interactive-accent) !important;}",
+      ".bgm-nas-guide-card{margin:0 0 12px;padding:12px 14px;border-radius:10px;border:1px dashed color-mix(in srgb,var(--interactive-accent) 42%,var(--background-modifier-border));background:var(--background-primary);display:flex;flex-direction:column;gap:10px;min-width:0;}",
+      ".bgm-nas-guide-card[hidden]{display:none !important;}",
+      ".bgm-nas-guide-tabs{display:flex;align-items:center;flex-wrap:wrap;gap:4px;padding:3px;border-radius:9px;background:var(--background-secondary);border:1px solid var(--background-modifier-border);min-width:0;}",
+      ".bgm-nas-guide-tab{appearance:none !important;-webkit-appearance:none !important;box-shadow:none !important;height:auto !important;min-height:28px !important;padding:4px 10px !important;border-radius:7px !important;border:1px solid transparent !important;background:transparent !important;color:var(--text-muted) !important;font-size:12px !important;font-weight:600 !important;cursor:pointer;white-space:nowrap;transition:background .14s ease,color .14s ease,border-color .14s ease;}",
+      ".bgm-nas-guide-tab:hover{color:var(--text-normal) !important;}",
+      ".bgm-nas-guide-tab.is-active{background:var(--background-primary) !important;color:var(--text-normal) !important;font-weight:700 !important;border-color:color-mix(in srgb,var(--interactive-accent) 38%,var(--background-modifier-border)) !important;box-shadow:0 1px 4px rgba(0,0,0,0.08) !important;}",
+      ".bgm-nas-guide-panel{display:flex;flex-direction:column;gap:8px;min-width:0;}",
+      ".bgm-nas-guide-intro-row{display:flex;align-items:center;justify-content:space-between;gap:8px 10px;flex-wrap:wrap;padding:8px 10px;border-radius:8px;background:var(--background-secondary);border:1px solid var(--background-modifier-border);}",
+      ".bgm-nas-guide-intro-desc{font-size:12px;line-height:1.5;color:var(--text-normal);flex:1 1 220px;min-width:0;}",
+      ".bgm-nas-guide-intro-acts{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;flex-shrink:0;}",
+      ".bgm-nas-guide-link-btn{appearance:none !important;-webkit-appearance:none !important;box-shadow:none !important;height:auto !important;min-height:26px !important;padding:3px 9px !important;border-radius:6px !important;border:1px solid var(--background-modifier-border) !important;background:var(--background-primary) !important;color:var(--text-normal) !important;font-size:12px !important;font-weight:600 !important;cursor:pointer;white-space:nowrap;}",
+      ".bgm-nas-guide-link-btn:hover{border-color:var(--interactive-accent) !important;color:var(--interactive-accent) !important;}",
+      ".bgm-nas-guide-link-btn.is-primary{border-color:color-mix(in srgb,var(--interactive-accent) 45%,var(--background-modifier-border)) !important;color:var(--interactive-accent) !important;}",
+      ".bgm-nas-guide-steps{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:6px;font-size:12.2px;line-height:1.6;color:var(--text-muted);}",
+      ".bgm-nas-guide-steps strong{color:var(--text-normal);font-weight:700;}",
+      ".bgm-nas-tpl-list{display:flex;flex-direction:column;gap:8px;margin-bottom:6px;}",
+      ".bgm-nas-tpl-card{padding:9px 11px;border-radius:8px;border:1px solid var(--background-modifier-border);background:var(--background-primary);display:flex;flex-direction:column;gap:7px;}",
+      ".bgm-nas-tpl-top{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;}",
+      ".bgm-nas-tpl-top input[type='text']{flex:1 1 160px;min-width:0;}",
+      ".bgm-nas-tpl-url{width:100%;min-width:0;box-sizing:border-box;font-family:var(--font-monospace);font-size:12px;}",
       ".bgm-nas-status-note{margin:6px 0 2px;padding:8px 11px;border-radius:8px;font-size:12px;line-height:1.5;background:var(--background-secondary);color:var(--text-muted);border:1px solid var(--background-modifier-border);}",
       ".bgm-nas-status-note.is-ok{color:var(--text-normal);border-color:color-mix(in srgb,var(--interactive-accent) 40%,var(--background-modifier-border));}",
       ".bgm-nas-status-note.is-err{color:var(--text-error);}",
@@ -1552,6 +1633,7 @@ module.exports = function createSettingsTabClass({
       "body.is-mobile .bgm-settings-root-container .setting-item.mod-toggle:not(:has(.setting-item-control button)):not(:has(input[type=\"text\"])):not(:has(select)) > .setting-item-control{flex:0 0 auto !important;width:auto !important;justify-content:flex-end !important;padding-top:0 !important;}",
       "body.is-mobile .bgm-settings-root-container .setting-item > .setting-item-control input[type=\"text\"],body.is-mobile .bgm-settings-root-container .setting-item > .setting-item-control input[type=\"search\"],body.is-mobile .bgm-settings-root-container .setting-item > .setting-item-control select.dropdown{width:100% !important;max-width:100% !important;min-height:38px !important;box-sizing:border-box !important;}",
       "body.is-mobile .bgm-settings-root-container .setting-item > .setting-item-control button:not(.bgm-ribbon-inline-btn){min-height:36px !important;padding:6px 12px !important;font-size:13px !important;}",
+      "body.is-mobile .bgm-settings-top-hud-mount{position:relative !important;top:auto !important;z-index:2 !important;}",
       "body.is-mobile .bgm-settings-sticky-hud{position:relative !important;top:auto !important;z-index:2 !important;margin:0 0 12px 0;padding:10px 11px 9px;border-radius:12px;gap:8px;background:var(--background-primary) !important;backdrop-filter:none !important;-webkit-backdrop-filter:none !important;box-shadow:0 4px 14px rgba(28,20,12,0.06);}",
       "body.is-mobile .bgm-settings-hud-top{gap:7px;}",
       "body.is-mobile .bgm-settings-hud-brand{width:100%;justify-content:space-between;align-items:center;}",
@@ -1605,6 +1687,8 @@ module.exports = function createSettingsTabClass({
     this._savedFocusSectionKey = "all";
     this._savedFocusIntentKey = "all";
     this._savedFocusOnlyMode = false;
+    this._cloudGuideExpanded = false;
+    this._cloudGuideProtoTab = "";
   }
   isBriefDescriptionsEnabled() {
     const s = (this.plugin && this.plugin.settings) || {};
@@ -1719,6 +1803,7 @@ module.exports = function createSettingsTabClass({
       });
       this.createBriefToggleButton(lazyHead, container);
       this.displayLazyMode(container);
+      this.applyLazyModeFocusAnchor(container, topHudMount);
     } else {
       this.displayProfessionalMode(container, topHudMount);
     }
@@ -1750,6 +1835,47 @@ module.exports = function createSettingsTabClass({
         container.parentElement;
       if (scroller) scroller.scrollTop = 0;
     }
+  }
+
+  applyLazyModeFocusAnchor(container, topHudMount) {
+    const key = String(this._savedFocusTargetAnchor || "").trim();
+    const meta = key ? SETTINGS_DEEP_FOCUS_META[key] : null;
+    if (!meta || !container) return;
+    const children = Array.from(container.children).filter((el) => el !== topHudMount);
+    const matched = children.filter((el) => meta.matchesEl(el));
+    if (matched.length === 0) return;
+
+    const matchedSet = new Set(matched);
+    let hiddenCount = 0;
+    for (const el of children) {
+      const keep = matchedSet.has(el);
+      el.classList.toggle("bgm-settings-search-hidden", !keep);
+      el.classList.toggle("is-bgm-focused-target", keep);
+      if (keep && el.tagName === "DETAILS") el.open = true;
+      if (!keep && (el.classList.contains("setting-item") || el.tagName === "DETAILS")) {
+        hiddenCount += 1;
+      }
+    }
+
+    const banner = topHudMount.createDiv("bgm-settings-focus-banner is-visible is-lazy-banner");
+    banner.dataset.settingsFocusBanner = key;
+    const textEl = banner.createDiv("bgm-settings-focus-banner-text");
+    textEl.appendText("当前仅聚焦展示：");
+    textEl.createEl("strong", { text: `「${meta.label}」` });
+    if (hiddenCount > 0) textEl.appendText(`（已收起其余 ${hiddenCount} 项无关设置）`);
+    const resetBtn = banner.createEl("button", {
+      cls: "bgm-settings-focus-reset-btn",
+      attr: { type: "button" },
+      text: "显示全部设置"
+    });
+    resetBtn.onclick = (e) => {
+      e.preventDefault();
+      this._savedFocusTargetAnchor = "";
+      banner.remove();
+      for (const el of children) {
+        el.classList.remove("bgm-settings-search-hidden", "is-bgm-focused-target");
+      }
+    };
   }
   addIntroDescription(container, text) {
     const description = container.createEl(
@@ -3119,6 +3245,7 @@ module.exports = function createSettingsTabClass({
       this.addGamePlaytimeTrackerSettings(container, true);
       this.addGameCapsuleSettings(container, true);
     }
+    this.addNasBridgeSettings(container, false);
 
     const demoGuideItems = [
       {
@@ -3422,6 +3549,15 @@ module.exports = function createSettingsTabClass({
     });
     intentResetBtn.type = "button";
 
+    // 定向跳转聚焦提示条（从弹窗/外部深跳进指定配置区块时启用，彻底告别在 70 项设置中迷失）
+    const focusBanner = hud.createDiv("bgm-settings-focus-banner");
+    const focusBannerText = focusBanner.createDiv("bgm-settings-focus-banner-text");
+    const focusBannerResetBtn = focusBanner.createEl("button", {
+      cls: "bgm-settings-focus-reset-btn",
+      text: "显示全部设置"
+    });
+    focusBannerResetBtn.type = "button";
+
     // 扫描 container 下所有章节标题 (h3) 与设置项 (.setting-item 及有效自定义卡片)
     const sections = [];
     const indexedItems = [];
@@ -3440,7 +3576,7 @@ module.exports = function createSettingsTabClass({
       if (tag === "H3") {
         const rawTitle = (el.textContent || "").trim() || `分组 ${sections.length}`;
         currentSection = {
-          key: `sec-${idx}-${rawTitle}`,
+          key: `sec-${rawTitle}`,
           title: rawTitle,
           headingEl: el,
           extraEls: [],
@@ -3639,6 +3775,7 @@ module.exports = function createSettingsTabClass({
 
       if (browseMode === "module") {
         makeChip("all", "全部", indexedItems.length, "显示全部设置项", () => {
+          this._savedFocusTargetAnchor = "";
           this._savedFocusSectionKey = "all";
           applyFilterAndHighlight();
           container.scrollTo?.({ top: 0, behavior: "smooth" });
@@ -3646,6 +3783,7 @@ module.exports = function createSettingsTabClass({
         sections.forEach((sec) => {
           if (sec.key === "sec-general" || sec.items.length === 0) return;
           makeChip(sec.key, sec.title, sec.items.length, `定位到「${sec.title}」`, () => {
+            this._savedFocusTargetAnchor = "";
             if (this._savedFocusOnlyMode) {
               this._savedFocusSectionKey =
                 this._savedFocusSectionKey === sec.key ? "all" : sec.key;
@@ -3670,12 +3808,14 @@ module.exports = function createSettingsTabClass({
         });
       } else {
         makeChip("all", "全部", indexedItems.length, "显示全部设置项", () => {
+          this._savedFocusTargetAnchor = "";
           this._savedFocusIntentKey = "all";
           applyFilterAndHighlight();
           container.scrollTo?.({ top: 0, behavior: "smooth" });
         });
         intentBuckets.forEach((bucket) => {
           makeChip(bucket.key, bucket.label, bucket.items.length, bucket.hint, () => {
+            this._savedFocusTargetAnchor = "";
             if (searchInput.value.trim()) {
               searchInput.value = "";
               this._savedSpotlightQuery = "";
@@ -3690,6 +3830,7 @@ module.exports = function createSettingsTabClass({
 
     moduleModeBtn.onclick = (e) => {
       e.preventDefault();
+      this._savedFocusTargetAnchor = "";
       if (this._savedBrowseMode === "module") return;
       this._savedBrowseMode = "module";
       this._savedFocusIntentKey = "all";
@@ -3699,6 +3840,7 @@ module.exports = function createSettingsTabClass({
 
     intentModeBtn.onclick = (e) => {
       e.preventDefault();
+      this._savedFocusTargetAnchor = "";
       if (this._savedBrowseMode === "intent") return;
       this._savedBrowseMode = "intent";
       this._savedFocusSectionKey = "all";
@@ -3723,7 +3865,14 @@ module.exports = function createSettingsTabClass({
 
     intentResetBtn.onclick = (e) => {
       e.preventDefault();
+      this._savedFocusTargetAnchor = "";
       this._savedFocusIntentKey = "all";
+      applyFilterAndHighlight();
+    };
+
+    focusBannerResetBtn.onclick = (e) => {
+      e.preventDefault();
+      this._savedFocusTargetAnchor = "";
       applyFilterAndHighlight();
     };
 
@@ -3783,15 +3932,25 @@ module.exports = function createSettingsTabClass({
       const activeIntent = activeIntentKey !== "all" ? intentByKey.get(activeIntentKey) : null;
       const isIntentFilterActive = !isSearchActive && Boolean(activeIntent);
 
+      const rawFocusKey = !isSearchActive ? String(this._savedFocusTargetAnchor || "").trim() : "";
+      const focusMeta = rawFocusKey ? SETTINGS_DEEP_FOCUS_META[rawFocusKey] || null : null;
+      const focusMatchedSet = new Set();
+      if (focusMeta) {
+        indexedItems.forEach((rec) => {
+          if (focusMeta.matchesEl(rec.el)) focusMatchedSet.add(rec);
+        });
+      }
+      const isAnchorFocusActive = Boolean(focusMeta && focusMatchedSet.size > 0);
+
       // 搜索栏有内容时隐藏简略说明模式下多余的 ⓘ 展开开关（此时匹配项已自动展示完整说明）
       container.classList.toggle("is-bgm-search-active", isSearchActive);
 
-      const hasAnyFilter = isSearchActive || activeSecKey !== "all" || activeIntentKey !== "all";
+      const hasAnyFilter = isSearchActive || isAnchorFocusActive || activeSecKey !== "all" || activeIntentKey !== "all";
       clearBtn.toggleClass("is-visible", hasAnyFilter);
 
       const activeChipKey = browseMode === "intent" ? activeIntentKey : activeSecKey;
       chipRefs.forEach((r) => {
-        r.chip.toggleClass("is-active", !isSearchActive && r.key === activeChipKey);
+        r.chip.toggleClass("is-active", !isSearchActive && !isAnchorFocusActive && r.key === activeChipKey);
       });
 
       let visibleItemCount = 0;
@@ -3799,9 +3958,23 @@ module.exports = function createSettingsTabClass({
       sections.forEach((sec) => {
         let secVisibleCount = 0;
         const secAllowedByModule =
-          isSearchActive || isIntentFilterActive || activeSecKey === "all" || sec.key === activeSecKey;
+          isSearchActive || isIntentFilterActive || isAnchorFocusActive || activeSecKey === "all" || sec.key === activeSecKey;
 
         sec.items.forEach((rec) => {
+          if (isAnchorFocusActive) {
+            const keep = focusMatchedSet.has(rec);
+            setRecHidden(rec, !keep);
+            rec.el.classList.toggle("is-bgm-focused-target", keep);
+            rec.el.classList.remove("is-bgm-search-match");
+            updateItemNamePresentation(rec, false, false, []);
+            if (keep) {
+              if (rec.el.tagName === "DETAILS") rec.el.open = true;
+              secVisibleCount++;
+              visibleItemCount++;
+            }
+            return;
+          }
+          rec.el.classList.remove("is-bgm-focused-target");
           if (!secAllowedByModule) {
             setRecHidden(rec, true);
             rec.el.classList.remove("is-bgm-search-match");
@@ -3818,6 +3991,9 @@ module.exports = function createSettingsTabClass({
           if (res.matched) {
             setRecHidden(rec, false);
             rec.el.classList.toggle("is-bgm-search-match", isSearchActive);
+            if (isSearchActive && rec.el.tagName === "DETAILS") {
+              rec.el.open = true;
+            }
             updateItemNamePresentation(
               rec,
               isSearchActive,
@@ -3834,9 +4010,10 @@ module.exports = function createSettingsTabClass({
         });
 
         sec.extraEls.forEach((exEl) => {
+          const focusKeep = isAnchorFocusActive && focusMeta && focusMeta.matchesEl(exEl);
           exEl.classList.toggle(
             "bgm-settings-search-hidden",
-            isSearchActive || isIntentFilterActive || (activeSecKey !== "all" && sec.key !== activeSecKey)
+            !focusKeep && (isSearchActive || isIntentFilterActive || isAnchorFocusActive || (activeSecKey !== "all" && sec.key !== activeSecKey))
           );
         });
 
@@ -3845,7 +4022,21 @@ module.exports = function createSettingsTabClass({
         }
       });
 
-      if (isIntentFilterActive && activeIntent) {
+      if (isAnchorFocusActive && focusMeta) {
+        const hiddenOthers = Math.max(0, indexedItems.length - visibleItemCount);
+        focusBanner.dataset.settingsFocusBanner = rawFocusKey;
+        focusBannerText.empty();
+        focusBannerText.appendText("当前仅聚焦展示：");
+        focusBannerText.createEl("strong", { text: `「${focusMeta.label}」` });
+        if (hiddenOthers > 0) {
+          focusBannerText.appendText(`（已收起其余 ${hiddenOthers} 项无关设置）`);
+        }
+        focusBanner.classList.add("is-visible");
+      } else {
+        focusBanner.classList.remove("is-visible");
+      }
+
+      if (isIntentFilterActive && !isAnchorFocusActive && activeIntent) {
         intentBarText.empty();
         intentBarText.appendText("已按「");
         intentBarText.createEl("strong", { text: activeIntent.label });
@@ -3855,7 +4046,9 @@ module.exports = function createSettingsTabClass({
         intentBar.classList.remove("is-visible");
       }
 
-      if (isSearchActive) {
+      if (isAnchorFocusActive) {
+        countBadge.setText(isMobile ? "聚焦中" : "定向聚焦中");
+      } else if (isSearchActive) {
         countBadge.setText(
           isMobile
             ? `${visibleItemCount}/${indexedItems.length}`
@@ -3879,6 +4072,7 @@ module.exports = function createSettingsTabClass({
     };
 
     searchInput.addEventListener("input", () => {
+      this._savedFocusTargetAnchor = "";
       applyFilterAndHighlight();
     });
 
@@ -3888,6 +4082,7 @@ module.exports = function createSettingsTabClass({
         ev.stopPropagation();
         searchInput.value = "";
         this._savedSpotlightQuery = "";
+        this._savedFocusTargetAnchor = "";
         this._savedFocusSectionKey = "all";
         this._savedFocusIntentKey = "all";
         applyFilterAndHighlight();
@@ -3898,6 +4093,7 @@ module.exports = function createSettingsTabClass({
       e.preventDefault();
       searchInput.value = "";
       this._savedSpotlightQuery = "";
+      this._savedFocusTargetAnchor = "";
       this._savedFocusSectionKey = "all";
       this._savedFocusIntentKey = "all";
       applyFilterAndHighlight();
@@ -6077,7 +6273,7 @@ await this.saveAndSynchronizeNoteScores();
     }
 
     if (!compact) {
-      new Setting(container)
+      const minSessSetting = new Setting(container)
         .setName("最短有效游玩时长过滤")
         .setDesc(`当前：${cfg.minSessionSeconds} 秒。短于该时长的误点打开、更新器弹窗或闪退不会计入正式游玩记录（设为 0 秒表示全部保留）。`)
         .addSlider((slider) => {
@@ -6086,13 +6282,17 @@ await this.saveAndSynchronizeNoteScores();
             .setValue(cfg.minSessionSeconds)
             .setDynamicTooltip()
             .onChange(async (value) => {
-              cfg.minSessionSeconds = Math.round(value);
+              const live = trackerSvc.ensurePlaytimeTrackerSettings(this.plugin);
+              live.minSessionSeconds = Math.round(value);
+              minSessSetting.setDesc(
+                `当前：${live.minSessionSeconds} 秒。短于该时长的误点打开、更新器弹窗或闪退不会计入正式游玩记录（设为 0 秒表示全部保留）。`
+              );
               await this.plugin.saveSettings();
               trackerSvc.writeVaultWatchConfig(this.plugin, false);
             });
         });
 
-      new Setting(container)
+      const exitGraceSetting = new Setting(container)
         .setName("退出宽限防抖时间")
         .setDesc(`当前：${cfg.exitGraceSeconds} 秒。游戏进程短暂消失时等待该秒数再结算，避免启动器交接、Steam DRM 重启或《英雄联盟》切对局时把同一局切碎。`)
         .addSlider((slider) => {
@@ -6101,7 +6301,11 @@ await this.saveAndSynchronizeNoteScores();
             .setValue(cfg.exitGraceSeconds)
             .setDynamicTooltip()
             .onChange(async (value) => {
-              cfg.exitGraceSeconds = Math.round(value);
+              const live = trackerSvc.ensurePlaytimeTrackerSettings(this.plugin);
+              live.exitGraceSeconds = Math.round(value);
+              exitGraceSetting.setDesc(
+                `当前：${live.exitGraceSeconds} 秒。游戏进程短暂消失时等待该秒数再结算，避免启动器交接、Steam DRM 重启或《英雄联盟》切对局时把同一局切碎。`
+              );
               await this.plugin.saveSettings();
               trackerSvc.writeVaultWatchConfig(this.plugin, false);
             });
@@ -6179,7 +6383,7 @@ await this.saveAndSynchronizeNoteScores();
         });
       });
 
-    new Setting(container)
+    const opacitySetting = new Setting(container)
       .setName("侧边窄条静默不透明度")
       .setDesc(
         `当前：${cfg.idleOpacity === 0 ? "0%（全透明隐形，仅光标移近该侧边缘时浮现）" : `${cfg.idleOpacity}%`}。窄条材质会自动跟随当前番剧档案馆的 6 款外观主题。`
@@ -6190,29 +6394,37 @@ await this.saveAndSynchronizeNoteScores();
           .setValue(cfg.idleOpacity)
           .setDynamicTooltip()
           .onChange(async (value) => {
-            cfg.idleOpacity = Math.round(value);
+            const live = gameCapsuleService.ensureGameCapsuleSettings(this.plugin);
+            live.idleOpacity = Math.round(value);
+            opacitySetting.setDesc(
+              `当前：${live.idleOpacity === 0 ? "0%（全透明隐形，仅光标移近该侧边缘时浮现）" : `${live.idleOpacity}%`}。窄条材质会自动跟随当前番剧档案馆的 6 款外观主题。`
+            );
             await this.plugin.saveSettings();
             gameCapsuleService.broadcastToCapsuleWindow(this.plugin);
           });
       });
 
-    new Setting(container)
+    const marginSetting = new Setting(container)
       .setName("侧边窄条距显示器边缘间距")
-      .setDesc("设置平行于显示器左右边缘的呼吸留白距离（0px 紧贴边缘 ～ 28px；按住胶囊或浮窗顶栏可跨多显示器自由拖动磁吸）。")
+      .setDesc(`当前：${cfg.edgeMargin}px（0px 紧贴边缘 ～ 28px；按住胶囊或浮窗顶栏可跨多显示器自由拖动磁吸）。`)
       .addSlider((slider) => {
         slider
           .setLimits(0, 28, 1)
           .setValue(cfg.edgeMargin)
           .setDynamicTooltip()
           .onChange(async (value) => {
-            cfg.edgeMargin = Math.round(value);
+            const live = gameCapsuleService.ensureGameCapsuleSettings(this.plugin);
+            live.edgeMargin = Math.round(value);
+            marginSetting.setDesc(
+              `当前：${live.edgeMargin}px（0px 紧贴边缘 ～ 28px；按住胶囊或浮窗顶栏可跨多显示器自由拖动磁吸）。`
+            );
             await this.plugin.saveSettings();
             gameCapsuleService.broadcastToCapsuleWindow(this.plugin);
           });
       });
 
     if (!compact) {
-      new Setting(container)
+      const stripSizeSetting = new Setting(container)
         .setName("侧边窄条粗细与长度")
         .setDesc(`当前窄条宽 ${cfg.stripWidth}px · 高 ${cfg.stripHeight}px。`)
         .addSlider((slider) => {
@@ -6221,7 +6433,9 @@ await this.saveAndSynchronizeNoteScores();
             .setValue(cfg.stripWidth)
             .setDynamicTooltip()
             .onChange(async (value) => {
-              cfg.stripWidth = Math.round(value);
+              const live = gameCapsuleService.ensureGameCapsuleSettings(this.plugin);
+              live.stripWidth = Math.round(value);
+              stripSizeSetting.setDesc(`当前窄条宽 ${live.stripWidth}px · 高 ${live.stripHeight}px。`);
               await this.plugin.saveSettings();
               gameCapsuleService.broadcastToCapsuleWindow(this.plugin);
             });
@@ -6232,7 +6446,9 @@ await this.saveAndSynchronizeNoteScores();
             .setValue(cfg.stripHeight)
             .setDynamicTooltip()
             .onChange(async (value) => {
-              cfg.stripHeight = Math.round(value);
+              const live = gameCapsuleService.ensureGameCapsuleSettings(this.plugin);
+              live.stripHeight = Math.round(value);
+              stripSizeSetting.setDesc(`当前窄条宽 ${live.stripWidth}px · 高 ${live.stripHeight}px。`);
               await this.plugin.saveSettings();
               gameCapsuleService.broadcastToCapsuleWindow(this.plugin);
             });
@@ -6292,11 +6508,12 @@ await this.saveAndSynchronizeNoteScores();
     const masterSetting = new Setting(container)
       .setName("开启观片伴随与看番侧边胶囊")
       .setDesc(
-        "PotPlayer / MPV 支持秒级进度感知、断点记忆、展开写手札自动暂停与防快进看完判定；弹弹play / VLC 诚实提供剧集级伴随、台词摘录与手动时间码（不伪造秒数）。"
+        "PotPlayer、MPV 与开启远程访问的弹弹play 支持秒级进度、断点记忆、自动暂停续播与防快进看完判定；未开远程访问的弹弹play 与 VLC 提供剧集级伴随、台词摘录与手动时间码。"
       )
       .addToggle((toggle) => {
         toggle.setValue(cfg.enabled !== false).onChange(async (value) => {
-          cfg.enabled = Boolean(value);
+          const live = companionCore.ensureAnimeCompanionSettings(this.plugin);
+          live.enabled = Boolean(value);
           await this.plugin.saveSettings();
           companionCore.refreshAnimeCompanionLifecycle(this.plugin);
           this.display();
@@ -6321,7 +6538,8 @@ await this.saveAndSynchronizeNoteScores();
       )
       .addToggle((toggle) => {
         toggle.setValue(cfg.autoDetectExternalPlayer !== false).onChange(async (value) => {
-          cfg.autoDetectExternalPlayer = Boolean(value);
+          const live = companionCore.ensureAnimeCompanionSettings(this.plugin);
+          live.autoDetectExternalPlayer = Boolean(value);
           await this.plugin.saveSettings();
           companionCore.refreshAnimeCompanionLifecycle(this.plugin);
         });
@@ -6330,11 +6548,12 @@ await this.saveAndSynchronizeNoteScores();
     new Setting(container)
       .setName("展开看番侧边胶囊时自动暂停视频")
       .setDesc(
-        "在 PotPlayer 或 MPV 播放期间展开侧边胶囊写吐槽或截画面时，自动暂停视频；收起或回车提交后自动续播（仅对本插件主动暂停的会话生效）。"
+        "在 PotPlayer、MPV 或开启远程访问的弹弹play 播放期间展开侧边手札时自动暂停视频；记完按空格或收起胶囊后自动恢复播放。"
       )
       .addToggle((toggle) => {
         toggle.setValue(cfg.pauseOnCapsuleExpand !== false).onChange(async (value) => {
-          cfg.pauseOnCapsuleExpand = Boolean(value);
+          const live = companionCore.ensureAnimeCompanionSettings(this.plugin);
+          live.pauseOnCapsuleExpand = Boolean(value);
           await this.plugin.saveSettings();
         });
       });
@@ -6352,13 +6571,14 @@ await this.saveAndSynchronizeNoteScores();
         });
         dd.setValue(cfg.completionPolicy || "glow_confirm");
         dd.onChange(async (value) => {
-          cfg.completionPolicy = value;
+          const live = companionCore.ensureAnimeCompanionSettings(this.plugin);
+          live.completionPolicy = value;
           await this.plugin.saveSettings();
         });
       });
 
     if (!compact) {
-      new Setting(container)
+      const thresholdSetting = new Setting(container)
         .setName("触发看完判定的进度阈值")
         .setDesc(`当前阈值：${cfg.completionThresholdPct}%（且单集真实累计观看须达到有效时长，直接拖进度条不会误判）。`)
         .addSlider((slider) => {
@@ -6367,21 +6587,240 @@ await this.saveAndSynchronizeNoteScores();
             .setValue(Number(cfg.completionThresholdPct) || 85)
             .setDynamicTooltip()
             .onChange(async (value) => {
-              cfg.completionThresholdPct = Math.round(value);
+              const live = companionCore.ensureAnimeCompanionSettings(this.plugin);
+              live.completionThresholdPct = Math.round(value);
+              thresholdSetting.setDesc(
+                `当前阈值：${live.completionThresholdPct}%（且单集真实累计观看须达到有效时长，直接拖进度条不会误判）。`
+              );
               await this.plugin.saveSettings();
             });
         });
 
+      // 弹弹play 官方本地远程访问 HTTP API（可选）
+      new Setting(container)
+        .setName("开启弹弹play 远程访问秒级联动（可选）")
+        .setDesc(
+          "在弹弹play 客户端「设置 → 远程访问」勾选启用远程访问后开启此项，即可让弹弹play 同样获得秒级进度、断点记忆、展开自动暂停与回溯动图切片能力。"
+        )
+        .addToggle((toggle) => {
+          toggle.setValue(cfg.dandanplayApiEnabled === true).onChange(async (value) => {
+            const live = companionCore.ensureAnimeCompanionSettings(this.plugin);
+            live.dandanplayApiEnabled = Boolean(value);
+            await this.plugin.saveSettings();
+            companionCore.refreshAnimeCompanionLifecycle(this.plugin);
+            this.display();
+          });
+        });
+
+      if (cfg.dandanplayApiEnabled) {
+        const ddUrlSetting = new Setting(container)
+          .setName("弹弹play 远程访问地址与测试")
+          .setDesc("默认本机直连 http://127.0.0.1:80（若在弹弹play 中改了端口，请同步修改此处端口）。")
+          .addText((text) => {
+            text.setPlaceholder("http://127.0.0.1:80");
+            text.setValue(cfg.dandanplayApiUrl || "http://127.0.0.1:80");
+            text.onChange(async (value) => {
+              const live = companionCore.ensureAnimeCompanionSettings(this.plugin);
+              live.dandanplayApiUrl = companionCore.normalizeDandanplayApiUrl(value) || "http://127.0.0.1:80";
+              await this.plugin.saveSettings();
+            });
+          });
+        ddUrlSetting.addButton((btn) => {
+          btn.setButtonText("测试连接").onClick(async () => {
+            btn.setDisabled(true);
+            btn.setButtonText("测试中…");
+            try {
+              const res = await companionCore.testDandanplayRemoteApi(this.plugin);
+              new Notice(res.message || (res.ok ? "连接成功" : "连接失败"), 4800);
+            } finally {
+              btn.setDisabled(false);
+              btn.setButtonText("测试连接");
+            }
+          });
+        });
+
+        new Setting(container)
+          .setName("弹弹play 远程访问密钥（可选）")
+          .setDesc("仅当在弹弹play 远程访问里勾选了「启用 API 密钥加密」时填写，未启用留空即可。")
+          .addText((text) => {
+            text.inputEl.type = "password";
+            text.inputEl.autocomplete = "off";
+            text.setPlaceholder("未开启密钥可留空");
+            text.setValue(cfg.dandanplayApiToken || "");
+            text.onChange(async (value) => {
+              const live = companionCore.ensureAnimeCompanionSettings(this.plugin);
+              live.dandanplayApiToken = String(value || "").trim();
+              await this.plugin.saveSettings();
+            });
+          });
+      }
+
+      // 观片手札 FFmpeg 时光倒流回溯动图/短视频切片
+      new Setting(container)
+        .setName("手札动态片段回溯格式（FFmpeg · 不截暂停帧）")
+        .setDesc(
+          "在看番侧边手札内一键从本地原片回溯切取当前秒之前的动态片段，播放期间零录屏卡顿。推荐动态 WebP（画质高、体积仅 GIF 的约 1/6，Obsidian 原生流畅动播）。"
+        )
+        .addDropdown((dd) => {
+          dd.addOptions({
+            webp: "动态 WebP（推荐 · 轻量高画质）",
+            gif: "标准 GIF（方便外发聊天软件）",
+            mp4: "MP4 短视频（清晰度最高）"
+          });
+          dd.setValue(cfg.clipFormat || "webp");
+          dd.onChange(async (value) => {
+            const live = companionCore.ensureAnimeCompanionSettings(this.plugin);
+            live.clipFormat = value === "gif" || value === "mp4" ? value : "webp";
+            await this.plugin.saveSettings();
+            if (capsuleSvc && typeof capsuleSvc.broadcastToCapsuleWindow === "function") {
+              capsuleSvc.broadcastToCapsuleWindow(this.plugin);
+            }
+            this.display();
+          });
+        });
+
+      const clipDurSetting = new Setting(container)
+        .setName("动态片段回溯时长")
+        .setDesc(`当前：回溯过去 ${cfg.clipDurationSec} 秒（切取当前暂停时间点之前的动态画面）。`)
+        .addSlider((slider) => {
+          slider
+            .setLimits(1.5, 8.0, 0.5)
+            .setValue(Number(cfg.clipDurationSec) || 3.5)
+            .setDynamicTooltip()
+            .onChange(async (value) => {
+              const live = companionCore.ensureAnimeCompanionSettings(this.plugin);
+              live.clipDurationSec = Math.round(Number(value) * 10) / 10;
+              clipDurSetting.setDesc(`当前：回溯过去 ${live.clipDurationSec} 秒（切取当前暂停时间点之前的动态画面）。`);
+              await this.plugin.saveSettings();
+              if (capsuleSvc && typeof capsuleSvc.broadcastToCapsuleWindow === "function") {
+                capsuleSvc.broadcastToCapsuleWindow(this.plugin);
+              }
+            });
+        });
+
+      new Setting(container)
+        .setName("动态片段分辨率宽度与帧率")
+        .setDesc("分辨率与帧率越低，截取越快且笔记附件体积越小；640px · 15fps 兼顾清晰度与流畅度。")
+        .addDropdown((dd) => {
+          dd.addOptions({
+            "480": "宽 480px（极轻）",
+            "640": "宽 640px（推荐）",
+            "720": "宽 720px（高清）",
+            "960": "宽 960px（超清）"
+          });
+          dd.setValue(String(cfg.clipWidth || 640));
+          dd.onChange(async (value) => {
+            const live = companionCore.ensureAnimeCompanionSettings(this.plugin);
+            live.clipWidth = parseInt(value, 10) || 640;
+            await this.plugin.saveSettings();
+            if (capsuleSvc && typeof capsuleSvc.broadcastToCapsuleWindow === "function") {
+              capsuleSvc.broadcastToCapsuleWindow(this.plugin);
+            }
+          });
+        })
+        .addDropdown((dd) => {
+          dd.addOptions({
+            "10": "10 fps（最省体积）",
+            "12": "12 fps",
+            "15": "15 fps（推荐）",
+            "20": "20 fps（高流畅）"
+          });
+          dd.setValue(String(cfg.clipFps || 15));
+          dd.onChange(async (value) => {
+            const live = companionCore.ensureAnimeCompanionSettings(this.plugin);
+            live.clipFps = parseInt(value, 10) || 15;
+            await this.plugin.saveSettings();
+            if (capsuleSvc && typeof capsuleSvc.broadcastToCapsuleWindow === "function") {
+              capsuleSvc.broadcastToCapsuleWindow(this.plugin);
+            }
+          });
+        });
+
+      if (cfg.clipFormat === "mp4") {
+        new Setting(container)
+          .setName("MP4 短视频片段保留原声")
+          .setDesc("默认静音以保持轻量循环播放；开启后导出 MP4 时同步保留该段原声。")
+          .addToggle((toggle) => {
+            toggle.setValue(cfg.clipIncludeAudio === true).onChange(async (value) => {
+              const live = companionCore.ensureAnimeCompanionSettings(this.plugin);
+              live.clipIncludeAudio = Boolean(value);
+              await this.plugin.saveSettings();
+            });
+          });
+      }
+
+      // 观片手札纯键盘快捷键
+      new Setting(container)
+        .setName("看番手札快捷键（截取静帧 / 回溯动态片段）")
+        .setDesc("展开看番手札后纯键盘一步触发（支持如 Alt+S、Alt+G、F2、F3、Ctrl+Shift+S 等组合）。")
+        .addText((text) => {
+          text.setPlaceholder("静帧：Alt+S");
+          text.setValue(cfg.shortcutCaptureFrame || "Alt+S");
+          text.inputEl.style.width = "108px";
+          text.onChange(async (value) => {
+            const live = companionCore.ensureAnimeCompanionSettings(this.plugin);
+            live.shortcutCaptureFrame = companionCore.normalizeShortcutSpec(value, "Alt+S");
+            await this.plugin.saveSettings();
+            if (capsuleSvc && typeof capsuleSvc.broadcastToCapsuleWindow === "function") {
+              capsuleSvc.broadcastToCapsuleWindow(this.plugin);
+            }
+          });
+        })
+        .addText((text) => {
+          text.setPlaceholder("动态：Alt+G");
+          text.setValue(cfg.shortcutCaptureClip || "Alt+G");
+          text.inputEl.style.width = "108px";
+          text.onChange(async (value) => {
+            const live = companionCore.ensureAnimeCompanionSettings(this.plugin);
+            live.shortcutCaptureClip = companionCore.normalizeShortcutSpec(value, "Alt+G");
+            await this.plugin.saveSettings();
+            if (capsuleSvc && typeof capsuleSvc.broadcastToCapsuleWindow === "function") {
+              capsuleSvc.broadcastToCapsuleWindow(this.plugin);
+            }
+          });
+        });
+
+      new Setting(container)
+        .setName("手札提交方式与提交后焦点行为")
+        .setDesc("开启提交后自动移出输入框光标，回车记完立刻轻按空格即可恢复视频播放并收起手札为胶囊。")
+        .addDropdown((dd) => {
+          dd.addOptions({
+            Enter: "Enter 直接记入（Shift+Enter 换行）",
+            "Ctrl+Enter": "Ctrl+Enter 记入（Enter 换行）"
+          });
+          dd.setValue(cfg.shortcutSubmitNote || "Enter");
+          dd.onChange(async (value) => {
+            const live = companionCore.ensureAnimeCompanionSettings(this.plugin);
+            live.shortcutSubmitNote = value === "Ctrl+Enter" ? "Ctrl+Enter" : "Enter";
+            await this.plugin.saveSettings();
+            if (capsuleSvc && typeof capsuleSvc.broadcastToCapsuleWindow === "function") {
+              capsuleSvc.broadcastToCapsuleWindow(this.plugin);
+            }
+          });
+        })
+        .addToggle((toggle) => {
+          toggle.setTooltip("提交后自动移出输入光标，直接按空格续播并收起");
+          toggle.setValue(cfg.autoBlurAfterSubmit !== false).onChange(async (value) => {
+            const live = companionCore.ensureAnimeCompanionSettings(this.plugin);
+            live.autoBlurAfterSubmit = Boolean(value);
+            await this.plugin.saveSettings();
+            if (capsuleSvc && typeof capsuleSvc.broadcastToCapsuleWindow === "function") {
+              capsuleSvc.broadcastToCapsuleWindow(this.plugin);
+            }
+          });
+        });
+
       const resumeCount = Object.keys(cfg.resumePositions || {}).length;
       const watcherSetting = new Setting(container)
-        .setName("统一后台进程感知（bm-game-watcher v2.1.0）与续播断点")
+        .setName("统一后台进程感知（bm-game-watcher v2.2.0）与续播断点")
         .setDesc(
           `当前已保存 ${resumeCount} 处未看完的续播断点（看完该集或停在片头 15 秒内会自动清理）。看番与游戏共享同一枚极轻零显存原生程序，不会多开后台进程。`
         );
       if (resumeCount > 0) {
         watcherSetting.addButton((btn) => {
           btn.setButtonText("清空已存断点").onClick(async () => {
-            cfg.resumePositions = {};
+            const live = companionCore.ensureAnimeCompanionSettings(this.plugin);
+            live.resumePositions = {};
             await this.plugin.saveSettings();
             new Notice("已清空全部未看完的续播断点");
             this.display();
@@ -6414,6 +6853,7 @@ await this.saveAndSynchronizeNoteScores();
     const tokenSetting = new Setting(container)
       .setName("Bangumi 个人令牌（PAT · 可选）")
       .setDesc(verifiedLabel);
+    tokenSetting.settingEl.dataset.bgmSettingAnchor = "bangumi-sync";
 
     let tokenInputEl = null;
     tokenSetting.addText((text) => {
@@ -6423,7 +6863,10 @@ await this.saveAndSynchronizeNoteScores();
       text.setPlaceholder("可选：粘贴 Bangumi Access Token");
       text.setValue(cfg.accessToken || "");
       text.onChange(async (value) => {
-        const clean = String(value || "").trim();
+        const clean =
+          typeof syncSvc.sanitizeBangumiTokenInput === "function"
+            ? syncSvc.sanitizeBangumiTokenInput(value)
+            : String(value || "").trim();
         cfg.accessToken = clean;
         if (!clean) cfg.verifiedUser = null;
         await this.plugin.saveSettings();
@@ -6444,15 +6887,22 @@ await this.saveAndSynchronizeNoteScores();
         .setButtonText("验证令牌")
         .setCta()
         .onClick(async () => {
-          const rawVal = tokenInputEl ? tokenInputEl.value.trim() : cfg.accessToken;
-          if (!rawVal) {
+          const rawVal = tokenInputEl ? tokenInputEl.value : cfg.accessToken;
+          const cleanVal =
+            typeof syncSvc.sanitizeBangumiTokenInput === "function"
+              ? syncSvc.sanitizeBangumiTokenInput(rawVal)
+              : String(rawVal || "").trim();
+          if (tokenInputEl && cleanVal !== tokenInputEl.value) {
+            tokenInputEl.value = cleanVal;
+          }
+          if (!cleanVal) {
             new Notice("请先粘贴 Bangumi 个人令牌（Access Token）");
             return;
           }
           btn.setDisabled(true);
           btn.setButtonText("验证中…");
           try {
-            const res = await syncSvc.verifyBangumiAccessToken(this.plugin, rawVal);
+            const res = await syncSvc.verifyBangumiAccessToken(this.plugin, cleanVal);
             if (res.ok && res.user) {
               new Notice(`已验证 Bangumi 账号：${res.user.nickname || res.user.username} (@${res.user.username})`, 4000);
               this.display();
@@ -6467,17 +6917,44 @@ await this.saveAndSynchronizeNoteScores();
     });
 
     // 外链引导与双向同步直达按钮
-    const guideSetting = new Setting(container)
+    const guideSetting = new Setting(container);
+    guideSetting.settingEl.dataset.bgmSettingAnchor = "bangumi-sync";
+    guideSetting
       .setName("Bangumi 账号双向同步与个人令牌获取")
       .setDesc(
         "逐条核对本地与 Bangumi 云端的进度、状态和评分差异，支持将本地记录写回 Bangumi 账号；拉回本地时 100% 保护 Markdown 正文与观片手札。"
       );
 
     guideSetting.addButton((btn) => {
-      btn.setButtonText("前往 Bangumi 生成个人令牌 ↗").onClick(() => {
+      btn.setButtonText("第 1 步：用系统浏览器打开令牌页 ↗").onClick(() => {
+        openExternalUrlInSystemBrowser(syncSvc.BGM_TOKEN_GENERATE_URL);
+      });
+    });
+
+    guideSetting.addButton((btn) => {
+      btn.setButtonText("复制令牌页网址").onClick(async () => {
+        const url = syncSvc.BGM_TOKEN_GENERATE_URL;
+        let copied = false;
         try {
-          window.open(syncSvc.BGM_TOKEN_GENERATE_URL, "_blank", "noopener,noreferrer");
+          if (navigator?.clipboard?.writeText) {
+            await navigator.clipboard.writeText(url);
+            copied = true;
+          }
         } catch (_) {}
+        if (!copied && typeof document !== "undefined" && document.body) {
+          try {
+            const ta = document.createElement("textarea");
+            ta.value = url;
+            ta.style.position = "fixed";
+            ta.style.opacity = "0";
+            ta.style.left = "-9999px";
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand("copy");
+            document.body.removeChild(ta);
+          } catch (_) {}
+        }
+        new Notice("已复制网址，可直接粘贴到你平时已登录 Bangumi 的浏览器地址栏打开", 4200);
       });
     });
 
@@ -6494,9 +6971,21 @@ await this.saveAndSynchronizeNoteScores();
         });
     });
 
+    const scopeNote = container.createEl("p", {
+      cls: "bgm-sync-cf-note",
+      text: "第 1 步权限勾选清单（页面默认全部未勾，只需勾选这 3 项）：①「获取用户收藏 read:collection」②「修改用户收藏 write:collection」③「获取账号设置 read:user」（只读校验昵称，不修改账号设置）。其余 11 项（目录、讨论发帖回帖、维基数据与编辑、黑名单/关注拉黑、通知、修改账号设置）保持不勾选即可。"
+    });
+    scopeNote.dataset.bgmSettingAnchor = "bangumi-sync";
+
+    const cfNote = container.createEl("p", {
+      cls: "bgm-sync-cf-note",
+      text: "第 1 步排障提示：若网页内的 Cloudflare 验证框提示失败（或报 turnstileToken 错误），请直接在你平时已登录 bgm.tv 的常用浏览器中粘贴网址打开；若开启了网络代理导致验证拦截，将该网页临时切回国内直连或常规节点刷新一次即可正常登录生成。"
+    });
+    cfNote.dataset.bgmSettingAnchor = "bangumi-sync";
+
     if (compact) return;
 
-    new Setting(container)
+    const autoPushSetting = new Setting(container)
       .setName("馆内修改进度、状态或评分后自动推送上云")
       .setDesc(
         "默认关闭以防误推。开启后修改进度或评分会进入 2.5 秒防抖后台队列；断网或触发限流时自动暂存待重试，不阻塞本地界面。"
@@ -6507,8 +6996,9 @@ await this.saveAndSynchronizeNoteScores();
           await this.plugin.saveSettings();
         });
       });
+    autoPushSetting.settingEl.dataset.bgmSettingAnchor = "bangumi-sync";
 
-    new Setting(container)
+    const decLockSetting = new Setting(container)
       .setName("小数分防抹平锁（保护 0.1 精度评分）")
       .setDesc(
         "本地支持如 9.5、8.7 等小数评分，Bangumi 云端仅支持 1～10 整数。开启后若云端整数分与本地四舍五入/取整吻合，一律判定已对齐，绝不抹平本地小数精度。"
@@ -6519,8 +7009,9 @@ await this.saveAndSynchronizeNoteScores();
           await this.plugin.saveSettings();
         });
       });
+    decLockSetting.settingEl.dataset.bgmSettingAnchor = "bangumi-sync";
 
-    new Setting(container)
+    const shortModeSetting = new Setting(container)
       .setName("短评同步策略")
       .setDesc("控制私人观片吐槽是否随同步推至 Bangumi 云端公开短评。")
       .addDropdown((dd) => {
@@ -6534,6 +7025,7 @@ await this.saveAndSynchronizeNoteScores();
           await this.plugin.saveSettings();
         });
       });
+    shortModeSetting.settingEl.dataset.bgmSettingAnchor = "bangumi-sync";
 
     if (Array.isArray(cfg.pendingQueue) && cfg.pendingQueue.length > 0) {
       new Setting(container)
@@ -6646,29 +7138,43 @@ await this.saveAndSynchronizeNoteScores();
 
   addNasBridgeSettings(container, compact = false, opts = {}) {
     let nasSvc = null;
+    let watchRouter = null;
     try {
       nasSvc = require("./nas-media-bridge-service.js");
+    } catch (_) {}
+    try {
+      watchRouter = require("./instant-watch-router-service.js");
     } catch (_) {}
     if (!nasSvc) return;
 
     const cfg = nasSvc.ensureNasBridgeSettings(this.plugin);
+    const iwCfg = watchRouter ? watchRouter.ensureInstantWatchSettings(this.plugin) : null;
+    const onairStatus = watchRouter ? watchRouter.getOnairMapStatus(this.plugin) : { loaded: false, subjectCount: 0, updatedAtMs: 0 };
+
+    const comingFromCloudGuide = Boolean(
+      this.plugin?._pendingCloudGuideTarget || this.plugin?._pendingSettingAnchorId === "cloud-guide"
+    );
+    const comingToNas = Boolean(comingFromCloudGuide || this.plugin?._pendingSettingAnchorId === "nas-bridge");
+
     const details = container.createEl("details", {
       cls: "bgm-nas-fold-drawer"
     });
     details.dataset.settingsGroup = "nas-bridge";
-    if (opts.forceOpen || cfg.enabled === true) {
+    details.dataset.bgmSettingAnchor = "nas-bridge";
+    if (opts.forceOpen || cfg.enabled === true || comingToNas) {
       details.open = true;
     }
 
     const summary = details.createEl("summary", { cls: "bgm-nas-fold-summary" });
     const titleWrap = summary.createSpan({ cls: "bgm-nas-fold-title-wrap" });
-    titleWrap.createSpan({ text: "NAS 媒体库轻量只读桥接（Emby / Jellyfin · 可选扩展）" });
-    const pillText = cfg.enabled
-      ? `已开启 · ${nasSvc.getNasServerLabel(cfg.serverType)}${cfg.serverName ? `（${cfg.serverName}）` : ""}`
-      : "默认关闭";
-    titleWrap.createSpan({
+    titleWrap.createSpan({ text: "在线观看与云端媒体协同（B站映射 / Animeko·Kazumi / OpenList·WebDAV·NAS）" });
+    const pillEl = titleWrap.createSpan({
       cls: `bgm-nas-fold-pill ${cfg.enabled ? "is-on" : ""}`,
-      text: pillText
+      text: cfg.enabled
+        ? `已开启云端 · ${nasSvc.getNasServerLabel(cfg.serverType)}${cfg.serverName ? `（${cfg.serverName}）` : ""}`
+        : onairStatus.loaded
+        ? `正版映射就绪 · 云盘未开启`
+        : "云盘默认关闭"
     });
     const caretEl = summary.createSpan({
       cls: "bgm-nas-fold-caret",
@@ -6680,11 +7186,391 @@ await this.saveAndSynchronizeNoteScores();
 
     const body = details.createDiv({ cls: "bgm-nas-fold-body" });
 
-    new Setting(body)
-      .setName("启用 NAS 媒体库轻量只读桥接（默认关闭）")
-      .setDesc(
-        "关闭时零网络请求，不影响本地硬盘追番体验；开启后当本地缺少某集视频时，将只读匹配 Emby / Jellyfin 对应剧集，电脑端直接用外置播放器串流播放（MPV 自动挂伴随管道），移动端在网页端打开。"
-      )
+    // 1. 默认在线偏好与切回打卡提示
+    if (iwCfg && watchRouter) {
+      const prefCard = body.createDiv({ cls: "bgm-nas-subcard" });
+      prefCard.createDiv({ cls: "bgm-nas-subhead", text: "1. 默认在线偏好与看后打卡提示" });
+      prefCard.createDiv({
+        cls: "bgm-nas-subdesc",
+        text: "决定没有本地视频或在手机/平板上点击播放时，主按钮直接打开哪种在线来源；点击主按钮旁的「换源 ▾」随时可弹出完整选择抽屉。"
+      });
+
+      new Setting(prefCard)
+        .setName("默认直接观看方式")
+        .setDesc("推荐保持「智能优选」：优先识别单番记住偏好与笔记保存的网址，其次按已连接的云盘/NAS → 官方正版顺序直达；存在多源或未命中时展开选择抽屉。")
+        .addDropdown((dd) => {
+          dd.addOption("smart", "智能优选（推荐）");
+          dd.addOption("official", "优先正版官网 / B站单集");
+          dd.addOption("animeko", "优先直接打开 Animeko");
+          dd.addOption("kazumi", "优先直接打开 Kazumi");
+          dd.addOption("ask", "每次先弹出选择抽屉");
+          dd.setValue(iwCfg.defaultActionMode || "smart");
+          dd.onChange(async (value) => {
+            iwCfg.defaultActionMode = watchRouter.normalizeActionMode(value);
+            await this.plugin.saveSettings();
+          });
+        });
+
+      new Setting(prefCard)
+        .setName("外部看片满 3 分钟切回时提示打卡")
+        .setDesc("跳转到外部网页、Animeko / Kazumi 或手机播放器看满 3 分钟切回 Obsidian 时，在底部显示温和浮条询问是否把这一集标为已看。")
+        .addToggle((toggle) => {
+          toggle.setValue(iwCfg.checkInPromptEnabled !== false).onChange(async (value) => {
+            iwCfg.checkInPromptEnabled = Boolean(value);
+            await this.plugin.saveSettings();
+          });
+        });
+
+      // 2. 官方正版映射缓存（bangumi-data）
+      const mapCard = body.createDiv({ cls: "bgm-nas-subcard" });
+      mapCard.createDiv({ cls: "bgm-nas-subhead", text: "2. 官方放送源字典（bangumi-data 按需缓存）" });
+      mapCard.createDiv({
+        cls: "bgm-nas-subdesc",
+        text: "用于识别每部番剧在 B站、巴哈姆特、爱奇艺等平台的主页链接，字典只存放在插件 cache 文件夹，绝不写进你的笔记设置文件（data.json）。"
+      });
+
+      const formatOnairNote = (st) => {
+        if (!st || !st.loaded) {
+          return "当前尚未在本地缓存正版放送映射；点击「立即更新映射缓存」或联网浏览档案馆时会自动在后台静默准备。";
+        }
+        const dateStr = st.updatedAtMs
+          ? new Date(st.updatedAtMs).toLocaleString("zh-CN", { hour12: false })
+          : "刚刚";
+        return `已缓存 ${Number(st.subjectCount) || 0} 部作品的正版站点入口 · 更新时间：${dateStr}`;
+      };
+
+      const mapStatusNote = mapCard.createDiv({
+        cls: `bgm-nas-status-note ${onairStatus.loaded ? "is-ok" : ""}`,
+        text: formatOnairNote(onairStatus)
+      });
+
+      new Setting(mapCard)
+        .setName("正版放送源映射缓存")
+        .setDesc("自动通过双镜像（jsDelivr / unpkg）按需拉取，失败时不影响正常使用。")
+        .addButton((btn) => {
+          btn.setButtonText("立即更新映射缓存").onClick(async () => {
+            btn.setDisabled(true);
+            btn.setButtonText("更新中…");
+            mapStatusNote.removeClass("is-ok", "is-err");
+            mapStatusNote.textContent = "正在从双镜像拉取最新 bangumi-data 映射字典…";
+            try {
+              const res = await watchRouter.refreshOnairMapNow(this.plugin);
+              if (res && res.ok) {
+                mapStatusNote.addClass("is-ok");
+                mapStatusNote.textContent = formatOnairNote({
+                  loaded: true,
+                  subjectCount: res.subjectCount,
+                  updatedAtMs: res.updatedAtMs || Date.now()
+                });
+                if (!cfg.enabled) {
+                  pillEl.setText("正版映射就绪 · 云盘未开启");
+                }
+                new Notice(`正版放送源映射已更新（共 ${res.subjectCount || 0} 部作品）`, 3600);
+              } else {
+                mapStatusNote.addClass("is-err");
+                mapStatusNote.textContent = res?.error || "暂时无法连接映射镜像，请检查网络或代理设置后重试。";
+                new Notice(`更新映射缓存失败：${res?.error || "网络暂不可用"}`, 4200);
+              }
+            } finally {
+              btn.setDisabled(false);
+              btn.setButtonText("立即更新映射缓存");
+            }
+          });
+        });
+
+      // 3. 个人网址模板（最多 2 项）
+      const tplCard = body.createDiv({ cls: "bgm-nas-subcard" });
+      tplCard.createDiv({ cls: "bgm-nas-subhead", text: "3. 个人备用网址模板（最多 2 项）" });
+      tplCard.createDiv({
+        cls: "bgm-nas-subdesc",
+        text: "为你常用的个人搜索站点或自定义协议生成一键入口。可用占位符：{{bgmId}}、{{titleEncoded}}、{{jpTitleEncoded}}、{{ep}}、{{epPadded}}。"
+      });
+
+      const tplListEl = tplCard.createDiv({ cls: "bgm-nas-tpl-list" });
+      const slots = Array.isArray(iwCfg.customTemplates) ? iwCfg.customTemplates.slice(0, 2) : [];
+      while (slots.length < 2) {
+        slots.push({
+          id: `custom-${slots.length + 1}`,
+          name: `自定义来源 ${slots.length + 1}`,
+          urlTemplate: "",
+          enabled: false
+        });
+      }
+
+      const persistTemplates = async () => {
+        const cleaned = [];
+        for (const s of slots) {
+          const tpl = String(s.urlTemplate || "").trim();
+          const name = String(s.name || "").trim();
+          if (tpl || name !== `自定义来源 ${cleaned.length + 1}` || s.enabled) {
+            cleaned.push({
+              id: s.id,
+              name: name || `自定义来源 ${cleaned.length + 1}`,
+              urlTemplate: tpl,
+              enabled: Boolean(s.enabled && tpl)
+            });
+          }
+        }
+        iwCfg.customTemplates = cleaned;
+        await this.plugin.saveSettings();
+      };
+
+      slots.forEach((slot, idx) => {
+        const card = tplListEl.createDiv({ cls: "bgm-nas-tpl-card" });
+        const topRow = card.createDiv({ cls: "bgm-nas-tpl-top" });
+        topRow.createSpan({ text: `槽位 ${idx + 1}`, cls: "bgm-nas-fold-caret" });
+
+        const nameInput = topRow.createEl("input", {
+          type: "text",
+          value: slot.name || `自定义来源 ${idx + 1}`,
+          placeholder: `站点名称 ${idx + 1}`
+        });
+        nameInput.addEventListener("change", () => {
+          slot.name = String(nameInput.value || "").trim() || `自定义来源 ${idx + 1}`;
+          persistTemplates().catch(() => {});
+        });
+
+        const toggleLabel = topRow.createEl("label", {
+          cls: "bgm-nas-fold-title-wrap",
+          attr: { style: "flex:0 0 auto;font-size:12px;gap:5px;cursor:pointer;" }
+        });
+        const chk = toggleLabel.createEl("input", { type: "checkbox" });
+        chk.checked = Boolean(slot.enabled && slot.urlTemplate);
+        toggleLabel.createSpan({ text: "在抽屉显示" });
+        chk.addEventListener("change", () => {
+          slot.enabled = chk.checked;
+          if (chk.checked && !String(slot.urlTemplate || "").trim()) {
+            new Notice("请先填写下方网址模板后再开启显示", 2600);
+            chk.checked = false;
+            slot.enabled = false;
+            return;
+          }
+          persistTemplates().catch(() => {});
+        });
+
+        const urlInput = card.createEl("input", {
+          type: "text",
+          cls: "bgm-nas-tpl-url",
+          value: slot.urlTemplate || "",
+          placeholder: "示例：https://example.com/search?q={{titleEncoded}}&ep={{ep}}"
+        });
+        urlInput.addEventListener("change", () => {
+          slot.urlTemplate = String(urlInput.value || "").trim();
+          if (slot.urlTemplate && !chk.checked) {
+            chk.checked = true;
+            slot.enabled = true;
+          } else if (!slot.urlTemplate) {
+            chk.checked = false;
+            slot.enabled = false;
+          }
+          persistTemplates().catch(() => {});
+        });
+      });
+    }
+
+    // 4. 云盘与私人媒体库（OpenList / WebDAV / Jellyfin / Emby）
+    const cloudCard = body.createDiv({ cls: "bgm-nas-subcard" });
+    cloudCard.dataset.bgmSettingAnchor = "cloud-guide";
+    cloudCard.createDiv({ cls: "bgm-nas-subhead", text: "4. 云盘与私人媒体库只读连接（可选）" });
+    cloudCard.createDiv({
+      cls: "bgm-nas-subdesc",
+      text: "关闭时零网络请求。开启后遇到本地没有的集数，会按番剧名与第 N 集只读匹配你自己的 OpenList / AList 网盘、WebDAV 目录或 Jellyfin / Emby 媒体库，桌面端直接走本地播放器串流，手机和平板支持调起播放器或浏览器下载单集。"
+    });
+
+    // 第 4 节分步新手引导（类似 Bangumi 同步 3 步引导，可一键展开/收起；从抽屉跳入且未填地址时自动展开）
+    if (comingFromCloudGuide && !String(cfg.serverUrl || "").trim()) {
+      this._cloudGuideExpanded = true;
+    }
+    const protoToGuideTab = (st) => {
+      const n = nasSvc.normalizeServerType(st);
+      if (n === "openlist") return "openlist";
+      if (n === "webdav") return "webdav";
+      return "media";
+    };
+    if (!this._cloudGuideProtoTab) {
+      this._cloudGuideProtoTab = protoToGuideTab(cfg.serverType);
+    }
+
+    const guideBar = cloudCard.createDiv({ cls: "bgm-nas-guide-bar" });
+    guideBar.createSpan({
+      cls: "bgm-nas-guide-bar-text",
+      text: "初次连接网盘或家庭媒体库？按 3 步即可完成只读接入（绝不修改云端文件）。"
+    });
+    const guideToggleBtn = guideBar.createEl("button", {
+      cls: "bgm-nas-guide-toggle-btn",
+      attr: { type: "button" },
+      text: this._cloudGuideExpanded ? "收起连接指引 ▴" : "查看 3 步连接指引 ▾"
+    });
+    guideToggleBtn.dataset.nasGuideAction = "toggle-cloud-guide";
+
+    const guideCardEl = cloudCard.createDiv({ cls: "bgm-nas-guide-card" });
+    guideCardEl.dataset.nasGuideCard = "true";
+    guideCardEl.hidden = !this._cloudGuideExpanded;
+
+    const guideTabsEl = guideCardEl.createDiv({ cls: "bgm-nas-guide-tabs" });
+    const guidePanelHost = guideCardEl.createDiv({ cls: "bgm-nas-guide-panel" });
+
+    let serverTypeDropdownRef = null;
+    let renderCloudFieldsRef = null;
+    const copyTextSafe = async (txt) => {
+      const clean = String(txt || "").trim();
+      if (!clean) return false;
+      try {
+        if (navigator?.clipboard?.writeText) {
+          await navigator.clipboard.writeText(clean);
+          return true;
+        }
+      } catch (_) {}
+      try {
+        if (typeof document !== "undefined" && document.body) {
+          const ta = document.createElement("textarea");
+          ta.value = clean;
+          ta.style.position = "fixed";
+          ta.style.opacity = "0";
+          ta.style.left = "-9999px";
+          document.body.appendChild(ta);
+          ta.select();
+          const ok = document.execCommand("copy");
+          document.body.removeChild(ta);
+          return Boolean(ok);
+        }
+      } catch (_) {}
+      return false;
+    };
+
+    const GUIDE_TAB_DEFS = [
+      { key: "openlist", label: "OpenList / AList 网盘", serverTypeValue: "openlist" },
+      { key: "media", label: "Jellyfin / Emby 媒体库", serverTypeValue: "jellyfin" },
+      { key: "webdav", label: "通用 WebDAV（坚果云/群晖）", serverTypeValue: "webdav" }
+    ];
+
+    const renderCloudGuideCard = () => {
+      guideTabsEl.empty();
+      guidePanelHost.empty();
+      const activeKey = ["openlist", "media", "webdav"].includes(this._cloudGuideProtoTab)
+        ? this._cloudGuideProtoTab
+        : protoToGuideTab(cfg.serverType);
+
+      for (const tab of GUIDE_TAB_DEFS) {
+        const tBtn = guideTabsEl.createEl("button", {
+          cls: `bgm-nas-guide-tab ${activeKey === tab.key ? "is-active" : ""}`,
+          attr: { type: "button", "data-guide-proto": tab.key },
+          text: tab.label
+        });
+        tBtn.onclick = async () => {
+          this._cloudGuideProtoTab = tab.key;
+          const curNorm = nasSvc.normalizeServerType(cfg.serverType);
+          const needSyncType =
+            tab.key === "openlist"
+              ? curNorm !== "openlist"
+              : tab.key === "webdav"
+              ? curNorm !== "webdav"
+              : curNorm !== "jellyfin" && curNorm !== "emby";
+          renderCloudGuideCard();
+          if (!String(cfg.serverUrl || "").trim() && needSyncType) {
+            cfg.serverType = tab.serverTypeValue;
+            nasSvc.clearNasBridgeCache();
+            if (serverTypeDropdownRef && typeof serverTypeDropdownRef.setValue === "function") {
+              serverTypeDropdownRef.setValue(cfg.serverType);
+            }
+            if (typeof renderCloudFieldsRef === "function") {
+              renderCloudFieldsRef();
+            }
+            await this.plugin.saveSettings().catch(() => {});
+          }
+        };
+      }
+
+      const appendSteps = (steps) => {
+        const ol = guidePanelHost.createEl("ol", { cls: "bgm-nas-guide-steps" });
+        for (const s of steps) {
+          const li = ol.createEl("li");
+          li.createEl("strong", { text: `${s.title}：` });
+          li.createSpan({ text: s.body });
+        }
+      };
+
+      if (activeKey === "openlist") {
+        const introRow = guidePanelHost.createDiv({ cls: "bgm-nas-guide-intro-row" });
+        introRow.createDiv({
+          cls: "bgm-nas-guide-intro-desc",
+          text: "可将夸克、阿里云盘、百度网盘、115 或电脑硬盘挂载为统一网页目录的开源工具"
+        });
+        const acts = introRow.createDiv({ cls: "bgm-nas-guide-intro-acts" });
+        const docBtn = acts.createEl("button", {
+          cls: "bgm-nas-guide-link-btn is-primary",
+          attr: { type: "button" },
+          text: "OpenList 官方文档与下载 ↗"
+        });
+        docBtn.onclick = () => {
+          openExternalUrlInSystemBrowser("https://github.com/OpenListTeam/OpenList");
+        };
+        const copyExBtn = acts.createEl("button", {
+          cls: "bgm-nas-guide-link-btn",
+          attr: { type: "button", title: "http://127.0.0.1:5233" },
+          text: "复制默认本地地址示例"
+        });
+        copyExBtn.onclick = async () => {
+          await copyTextSafe("http://127.0.0.1:5233");
+          new Notice("已复制默认本地地址示例 http://127.0.0.1:5233", 3200);
+        };
+        appendSteps([
+          {
+            title: "填写服务地址与目录",
+            body: "启动 OpenList 后，把它的访问网址（如本机 http://127.0.0.1:5233、局域网 http://192.168.x.x:5233 或公网访问域名）填入下方「服务器或云盘地址」；在「网盘根目录起点」填入存放番剧的目录（如 /夸克网盘/追番，不确定可填 /）。"
+          },
+          {
+            title: "选择认证方式",
+            body: "在 OpenList 后台点击「设置 → 其他」复制「令牌（Token）」粘贴到下方（若目录已开放游客浏览可直接选「免登录」；也可选「账号密码自动换取令牌」填入只读账号）。"
+          },
+          {
+            title: "测试并开看",
+            body: "点击下方「测试连接」确认连通，并打开本节顶部的「启用云盘与私人媒体库只读连接」开关，回番剧页点击播放即可直连串流。"
+          }
+        ]);
+      } else if (activeKey === "media") {
+        appendSteps([
+          {
+            title: "填写服务器网址",
+            body: "在下方填入你的 Jellyfin 或 Emby 局域网/远程地址（如 http://192.168.1.10:8096）。"
+          },
+          {
+            title: "新建只读 API 密钥",
+            body: "用浏览器登录 Jellyfin / Emby 网页后台 → 点击右上角图标进入「控制台」→ 在左侧菜单打开「高级 → API 密钥」→ 点击顶部 + 号新建密钥（应用名称可填 Obsidian），复制生成的密钥粘贴到下方「API 密钥」。"
+          },
+          {
+            title: "自动匹配账号",
+            body: "无需手动查找用户 ID，直接点击底部「测试连接」，插件会自动识别并填好你的用户 ID。"
+          }
+        ]);
+      } else {
+        appendSteps([
+          {
+            title: "复制番剧目录 WebDAV 地址",
+            body: "在网盘或 NAS 后台开启 WebDAV，把包含番剧文件夹的完整 WebDAV 地址填入下方（如坚果云在网页端「账户信息 → 安全选项 → 第三方应用管理」查看服务器地址并拼上你的番剧文件夹名）。"
+          },
+          {
+            title: "填写应用专用密码",
+            body: "填入你的账号与平台生成的「应用专用密码」（注意坚果云等服务必须填第三方应用密码，不能填网页登录密码）。"
+          },
+          {
+            title: "测试连通",
+            body: "点击底部「测试连接」确认能够正常读取目录，开启本节顶部总开关即可生效。"
+          }
+        ]);
+      }
+    };
+
+    renderCloudGuideCard();
+    guideToggleBtn.onclick = () => {
+      this._cloudGuideExpanded = !this._cloudGuideExpanded;
+      guideCardEl.hidden = !this._cloudGuideExpanded;
+      guideToggleBtn.textContent = this._cloudGuideExpanded ? "收起连接指引 ▴" : "查看 3 步连接指引 ▾";
+    };
+
+    new Setting(cloudCard)
+      .setName("启用云盘与私人媒体库只读连接（默认关闭）")
+      .setDesc("绝不修改或删除云端文件，仅在需要时按目录/剧集标题读取临时直链。")
       .addToggle((toggle) => {
         toggle.setValue(cfg.enabled === true).onChange(async (value) => {
           cfg.enabled = Boolean(value);
@@ -6694,118 +7580,280 @@ await this.saveAndSynchronizeNoteScores();
         });
       });
 
-    new Setting(body)
-      .setName("NAS 媒体服务器类型")
-      .setDesc("选择你自建的媒体库服务类型，两者均仅调用标准只读接口，不改写服务器状态。")
+    const cloudFieldsHost = cloudCard.createDiv();
+    const statusNoteEl = cloudCard.createDiv({
+      cls: "bgm-nas-status-note",
+      text: cfg.serverUrl
+        ? `当前目标：${nasSvc.getNasServerLabel(cfg.serverType)} · ${cfg.serverUrl}${cfg.serverName ? `（${cfg.serverName}）` : ""}`
+        : "填写下方地址与凭据后，点击「测试连接」即可确认连通状态；若使用 Jellyfin / Emby 还会自动匹配用户 ID。"
+    });
+
+    const renderPasswordSetting = (parentEl, name, desc, placeholder, currentVal, onSaveVal) => {
+      let inputEl = null;
+      let visible = false;
+      const st = new Setting(parentEl)
+        .setName(name)
+        .setDesc(desc)
+        .addText((text) => {
+          text.setPlaceholder(placeholder);
+          text.setValue(currentVal || "");
+          text.inputEl.type = "password";
+          text.inputEl.autocomplete = "off";
+          inputEl = text.inputEl;
+          text.onChange(async (value) => {
+            await onSaveVal(String(value || "").trim());
+          });
+        });
+      st.addButton((btn) => {
+        btn.setButtonText("显示").onClick(() => {
+          visible = !visible;
+          if (inputEl) inputEl.type = visible ? "text" : "password";
+          btn.setButtonText(visible ? "隐藏" : "显示");
+        });
+      });
+      return st;
+    };
+
+    let userIdTextComp = null;
+    const renderCloudFields = () => {
+      cloudFieldsHost.empty();
+      userIdTextComp = null;
+      const sType = nasSvc.normalizeServerType(cfg.serverType);
+
+      new Setting(cloudFieldsHost)
+        .setName("服务器或云盘地址")
+        .setDesc(
+          sType === "openlist"
+            ? "填写 OpenList / AList 根网址，例如 https://alist.example.com:5244。"
+            : sType === "webdav"
+            ? "填写包含动画目录在内的 WebDAV 地址，例如 https://dav.example.com/dav/Anime。"
+            : "填写局域网或反向代理根地址，例如 http://192.168.1.10:8096。"
+        )
+        .addText((text) => {
+          text.setPlaceholder(
+            sType === "openlist"
+              ? "https://alist.example.com:5244"
+              : sType === "webdav"
+              ? "https://dav.example.com/dav/Anime"
+              : "http://192.168.1.10:8096"
+          );
+          text.setValue(cfg.serverUrl || "");
+          text.onChange(async (value) => {
+            cfg.serverUrl = String(value || "").trim();
+            nasSvc.clearNasBridgeCache();
+            await this.plugin.saveSettings();
+          });
+        });
+
+      if (sType === "openlist") {
+        new Setting(cloudFieldsHost)
+          .setName("网盘根目录起点")
+          .setDesc("动画文件夹所在的起始路径，默认 /；填得越精确，匹配速度越快。")
+          .addText((text) => {
+            text.setPlaceholder("/番剧");
+            text.setValue(cfg.rootPath || "/");
+            text.onChange(async (value) => {
+              cfg.rootPath = String(value || "").trim() || "/";
+              nasSvc.clearNasBridgeCache();
+              await this.plugin.saveSettings();
+            });
+          });
+
+        new Setting(cloudFieldsHost)
+          .setName("OpenList 认证方式")
+          .setDesc("若目录允许游客只读选「免登录」；已有现成 Token 选「令牌」；用账号密码换取临时只读令牌选「账号密码」。")
+          .addDropdown((dd) => {
+            dd.addOption("none", "免登录（公开只读）");
+            dd.addOption("token", "访问令牌（Token · 推荐）");
+            dd.addOption("password", "账号密码自动换取令牌");
+            dd.setValue(cfg.authMode || "token");
+            dd.onChange(async (value) => {
+              cfg.authMode = value === "none" || value === "password" ? value : "token";
+              nasSvc.clearNasBridgeCache();
+              await this.plugin.saveSettings();
+              renderCloudFields();
+            });
+          });
+
+        if (cfg.authMode === "token") {
+          renderPasswordSetting(
+            cloudFieldsHost,
+            "访问令牌（Token）",
+            "在 OpenList / AList 后台复制只读用户的 JWT Token。",
+            "粘贴访问令牌",
+            cfg.apiKey,
+            async (v) => {
+              cfg.apiKey = v;
+              nasSvc.clearNasBridgeCache();
+              await this.plugin.saveSettings();
+            }
+          );
+        } else if (cfg.authMode === "password") {
+          new Setting(cloudFieldsHost)
+            .setName("用户名")
+            .setDesc("建议使用只拥有浏览与读取权限的普通账号。")
+            .addText((text) => {
+              text.setPlaceholder("OpenList 用户名");
+              text.setValue(cfg.username || "");
+              text.onChange(async (value) => {
+                cfg.username = String(value || "").trim();
+                nasSvc.clearNasBridgeCache();
+                await this.plugin.saveSettings();
+              });
+            });
+          renderPasswordSetting(
+            cloudFieldsHost,
+            "密码",
+            "仅保存在本地，在内存令牌过期时自动换取新的只读访问令牌。",
+            "输入密码",
+            cfg.password,
+            async (v) => {
+              cfg.password = v;
+              nasSvc.clearNasBridgeCache();
+              await this.plugin.saveSettings();
+            }
+          );
+        }
+      } else if (sType === "webdav") {
+        new Setting(cloudFieldsHost)
+          .setName("WebDAV 账号（可选）")
+          .setDesc("公开目录可留空；需要 Basic Auth 验证时填写账号。")
+          .addText((text) => {
+            text.setPlaceholder("WebDAV 用户名");
+            text.setValue(cfg.username || "");
+            text.onChange(async (value) => {
+              cfg.username = String(value || "").trim();
+              nasSvc.clearNasBridgeCache();
+              await this.plugin.saveSettings();
+            });
+          });
+        renderPasswordSetting(
+          cloudFieldsHost,
+          "WebDAV 密码（可选）",
+          "配合上方账号通过基础认证读取目录。",
+          "输入 WebDAV 密码",
+          cfg.password,
+          async (v) => {
+            cfg.password = v;
+            nasSvc.clearNasBridgeCache();
+            await this.plugin.saveSettings();
+          }
+        );
+      } else {
+        renderPasswordSetting(
+          cloudFieldsHost,
+          "API 密钥",
+          "在 Jellyfin / Emby 控制台 → API 密钥中新建一只读用途密钥。",
+          "粘贴服务器 API Key",
+          cfg.apiKey,
+          async (v) => {
+            cfg.apiKey = v;
+            nasSvc.clearNasBridgeCache();
+            await this.plugin.saveSettings();
+          }
+        );
+
+        new Setting(cloudFieldsHost)
+          .setName("NAS 用户 ID（可留空自动匹配）")
+          .setDesc("点击下方「测试连接」时会自动拉取账号的用户 ID，也可手动填写。")
+          .addText((text) => {
+            userIdTextComp = text;
+            text.setPlaceholder("测试连接后自动填入");
+            text.setValue(cfg.userId || "");
+            text.onChange(async (value) => {
+              cfg.userId = String(value || "").trim();
+              nasSvc.clearNasBridgeCache();
+              await this.plugin.saveSettings();
+            });
+          });
+      }
+    };
+
+    new Setting(cloudCard)
+      .setName("媒体源协议类型")
+      .setDesc("按你的云盘或自建媒体服务器选择对应的只读接口类型。")
       .addDropdown((dd) => {
+        serverTypeDropdownRef = dd;
+        dd.addOption("openlist", "OpenList / AList 网盘目录");
+        dd.addOption("webdav", "WebDAV 标准目录");
         dd.addOption("jellyfin", "Jellyfin");
         dd.addOption("emby", "Emby");
         dd.setValue(cfg.serverType || "jellyfin");
         dd.onChange(async (value) => {
           cfg.serverType = nasSvc.normalizeServerType(value);
+          this._cloudGuideProtoTab = protoToGuideTab(cfg.serverType);
           nasSvc.clearNasBridgeCache();
+          await this.plugin.saveSettings();
+          renderCloudFields();
+          renderCloudGuideCard();
+        });
+      });
+
+    renderCloudFieldsRef = renderCloudFields;
+    // 把动态表单放在协议类型选择之后
+    cloudCard.appendChild(cloudFieldsHost);
+    renderCloudFields();
+
+    new Setting(cloudCard)
+      .setName("移动端默认串流播放器")
+      .setDesc("在手机或平板上点击云盘/NAS 剧集时默认唤起的播放器（可在抽屉内随时临时切换，也可点「离线下载」交给浏览器保存本集）。")
+      .addDropdown((dd) => {
+        dd.addOption("vlc", "VLC（跨端兼容稳定）");
+        dd.addOption("infuse", "Infuse（iOS / iPad 推荐）");
+        dd.addOption("nplayer", "nPlayer");
+        dd.addOption("mpv", "MPV Mobile");
+        dd.addOption("web", "交给浏览器网页播放");
+        dd.setValue(cfg.mobilePlayer || "vlc");
+        dd.onChange(async (value) => {
+          cfg.mobilePlayer = nasSvc.normalizeMobilePlayerPreference(value);
           await this.plugin.saveSettings();
         });
       });
 
-    new Setting(body)
-      .setName("NAS 服务器地址")
-      .setDesc("填写局域网或反向代理根地址，例如 http://192.168.1.10:8096 或 https://media.example.com。")
-      .addText((text) => {
-        text.setPlaceholder("http://192.168.1.10:8096");
-        text.setValue(cfg.serverUrl || "");
-        text.onChange(async (value) => {
-          cfg.serverUrl = String(value || "").trim();
-          nasSvc.clearNasBridgeCache();
-          await this.plugin.saveSettings();
-        });
-      });
-
-    let apiKeyInputEl = null;
-    let apiKeyVisible = false;
-    const apiKeySetting = new Setting(body)
-      .setName("API 密钥")
-      .setDesc("在 Jellyfin / Emby 控制台 → API 密钥中新建一只读用途密钥；默认以掩码隐藏显示。")
-      .addText((text) => {
-        text.setPlaceholder("粘贴服务器 API Key");
-        text.setValue(cfg.apiKey || "");
-        text.inputEl.type = "password";
-        text.inputEl.autocomplete = "off";
-        apiKeyInputEl = text.inputEl;
-        text.onChange(async (value) => {
-          cfg.apiKey = String(value || "").trim();
-          nasSvc.clearNasBridgeCache();
-          await this.plugin.saveSettings();
-        });
-      });
-    apiKeySetting.addButton((btn) => {
-      btn.setButtonText("显示").onClick(() => {
-        apiKeyVisible = !apiKeyVisible;
-        if (apiKeyInputEl) apiKeyInputEl.type = apiKeyVisible ? "text" : "password";
-        btn.setButtonText(apiKeyVisible ? "隐藏" : "显示");
-      });
-    });
-
-    let userIdTextComp = null;
-    const statusNoteEl = body.createDiv({
-      cls: "bgm-nas-status-note",
-      text: cfg.userId
-        ? `当前已绑定用户 ID：${cfg.userId}${cfg.serverName ? ` · 服务器：${cfg.serverName}` : ""}`
-        : "尚未匹配用户 ID；填写上方地址与 API 密钥后，点击「测试连接并自动匹配用户」即可自动获取。"
-    });
-
-    const userSetting = new Setting(body)
-      .setName("NAS 用户 ID（可留空自动匹配）")
-      .setDesc("点击右侧按钮将自动连通服务器并拉取当前账号的用户 ID，也可手工填入。")
-      .addText((text) => {
-        userIdTextComp = text;
-        text.setPlaceholder("测试连接后自动填入");
-        text.setValue(cfg.userId || "");
-        text.onChange(async (value) => {
-          cfg.userId = String(value || "").trim();
-          nasSvc.clearNasBridgeCache();
-          await this.plugin.saveSettings();
-        });
-      });
-
-    userSetting.addButton((btn) => {
-      btn.setButtonText("测试连接并自动匹配用户").onClick(async () => {
-        btn.setDisabled(true);
-        btn.setButtonText("连接测试中…");
-        statusNoteEl.removeClass("is-ok", "is-err");
-        statusNoteEl.textContent = "正在连通 NAS 媒体服务器并匹配用户…";
-        try {
-          const res = await nasSvc.testNasConnection(this.plugin);
-          if (res && res.ok) {
-            cfg.serverType = res.serverType || cfg.serverType;
-            cfg.serverName = res.serverName || cfg.serverName;
-            cfg.serverId = res.serverId || cfg.serverId;
-            if (res.userId) {
-              cfg.userId = res.userId;
-              if (userIdTextComp) userIdTextComp.setValue(res.userId);
+    new Setting(cloudCard)
+      .setName("连通性校验")
+      .setDesc("仅发起一次只读查询测试，确认路径与登录凭据有效。")
+      .addButton((btn) => {
+        btn.setButtonText("测试连接").onClick(async () => {
+          btn.setDisabled(true);
+          btn.setButtonText("连接测试中…");
+          statusNoteEl.removeClass("is-ok", "is-err");
+          statusNoteEl.textContent = "正在验证云端目录 / 媒体库连通状态…";
+          try {
+            const res = await nasSvc.testNasConnection(this.plugin);
+            if (res && res.ok) {
+              cfg.serverType = res.serverType || cfg.serverType;
+              cfg.serverName = res.serverName || cfg.serverName;
+              cfg.serverId = res.serverId || cfg.serverId;
+              if (res.userId) {
+                cfg.userId = res.userId;
+                if (userIdTextComp) userIdTextComp.setValue(res.userId);
+              }
+              cfg.lastTestedAtMs = Date.now();
+              nasSvc.clearNasBridgeCache();
+              await this.plugin.saveSettings();
+              statusNoteEl.addClass("is-ok");
+              const extraParts = [];
+              if (res.userId) extraParts.push(`用户：${res.userName || res.userId}`);
+              if (Number.isFinite(Number(res.itemCount))) extraParts.push(`首层 ${res.itemCount} 项`);
+              statusNoteEl.textContent = `连接成功：${res.serverName || nasSvc.getNasServerLabel(cfg.serverType)}（${res.serverLabel || cfg.serverType}${res.version ? ` v${res.version}` : ""}）${extraParts.length ? ` · ${extraParts.join(" · ")}` : ""}`;
+              if (cfg.enabled) {
+                pillEl.setText(`已开启云端 · ${nasSvc.getNasServerLabel(cfg.serverType)}${cfg.serverName ? `（${cfg.serverName}）` : ""}`);
+              }
+              new Notice(`连接成功：${res.serverName || nasSvc.getNasServerLabel(cfg.serverType)}`, 4200);
+            } else {
+              statusNoteEl.addClass("is-err");
+              statusNoteEl.textContent = res?.error || "连接失败，请核对地址、根目录与凭据。";
+              new Notice(`连接失败：${res?.error || "请检查地址与凭据"}`, 4800);
             }
-            cfg.lastTestedAtMs = Date.now();
-            nasSvc.clearNasBridgeCache();
-            await this.plugin.saveSettings();
-            statusNoteEl.addClass("is-ok");
-            statusNoteEl.textContent = `连接成功：${res.serverName}（${res.serverLabel}${res.version ? ` v${res.version}` : ""}）${
-              res.userId ? ` · 已自动匹配用户「${res.userName || res.userId}」` : " · 服务器未返回用户列表，请手动填入用户 ID"
-            }`;
-            new Notice(`NAS 连接成功：${res.serverName}${res.userName ? `（用户：${res.userName}）` : ""}`, 4200);
-          } else {
-            statusNoteEl.addClass("is-err");
-            statusNoteEl.textContent = res?.error || "连接失败，请核对地址与 API 密钥";
-            new Notice(`NAS 连接失败：${res?.error || "请检查地址与密钥"}`, 4800);
+          } finally {
+            btn.setDisabled(false);
+            btn.setButtonText("测试连接");
           }
-        } finally {
-          btn.setDisabled(false);
-          btn.setButtonText("测试连接并自动匹配用户");
-        }
+        });
       });
-    });
 
-    // 把状态提示移至「用户 ID」设置行下方，阅读顺序更自然
-    body.appendChild(statusNoteEl);
+    cloudCard.appendChild(statusNoteEl);
   }
 
   addSeasonSettings(container) {
@@ -7179,7 +8227,7 @@ await this.saveAndSynchronizeNoteScores();
     ghLink.style.wordBreak = "break-all";
     ghLink.onclick = (e) => {
       e.preventDefault();
-      window.open(GITHUB_REPO_URL);
+      openExternalUrlInSystemBrowser(GITHUB_REPO_URL);
     };
 
     const ghDescEl = githubCard.createDiv({
@@ -7227,7 +8275,7 @@ await this.saveAndSynchronizeNoteScores();
       text: "↗ 打开 GitHub 仓库"
     });
     openRepoBtn.onclick = () => {
-      window.open(GITHUB_REPO_URL);
+      openExternalUrlInSystemBrowser(GITHUB_REPO_URL);
     };
 
     const newIssueBtn = ghBtnRow.createEl("button", {
@@ -7235,7 +8283,7 @@ await this.saveAndSynchronizeNoteScores();
       text: "提交 Issue ↗"
     });
     newIssueBtn.onclick = () => {
-      window.open(GITHUB_NEW_ISSUE_URL);
+      openExternalUrlInSystemBrowser(GITHUB_NEW_ISSUE_URL);
     };
 
     // 2. QQ 交流群与纯代码渲染二维码卡片

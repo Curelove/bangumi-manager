@@ -16,9 +16,14 @@ const {
   tryRequireNode,
   isDesktopNodeAvailable,
   isMobileEnv,
+  isIosEnv,
+  isAndroidEnv,
+  openExternalUrlInSystemBrowser,
+  openExternalSchemeWithFallback,
   normalizeUnicodeNfc
 } = require("./platform-env.js");
 const noteUtils = require("./note-utils.js");
+const cloudCore = require("./cloud-storage-bridge-core.js");
 
 let obsidianMod = null;
 try {
@@ -27,12 +32,17 @@ try {
 
 const DEFAULT_NAS_BRIDGE_SETTINGS = {
   enabled: false,
-  serverType: "jellyfin", // "jellyfin" | "emby"
+  serverType: "jellyfin", // "jellyfin" | "emby" | "openlist" | "webdav"
   serverUrl: "",
   apiKey: "",
   userId: "",
   serverName: "",
   serverId: "",
+  rootPath: "/",
+  authMode: "token", // "none" | "token" | "password" (OpenList)
+  username: "",
+  password: "",
+  mobilePlayer: "vlc", // "vlc" | "infuse" | "nplayer" | "mpv" | "web"
   lastTestedAtMs: 0
 };
 
@@ -47,23 +57,21 @@ const _episodesCache = new Map();
 /* ==================== 配置规范化与缓存管理 ==================== */
 
 function normalizeServerType(raw) {
-  return String(raw || "").trim().toLowerCase() === "emby" ? "emby" : "jellyfin";
+  const s = String(raw || "").trim().toLowerCase();
+  if (s === "emby") return "emby";
+  if (s === "openlist" || s === "alist") return "openlist";
+  if (s === "webdav" || s === "dav") return "webdav";
+  return "jellyfin";
+}
+
+function normalizeMobilePlayerPreference(raw) {
+  const s = String(raw || "").trim().toLowerCase();
+  if (s === "infuse" || s === "nplayer" || s === "mpv" || s === "web" || s === "vlc") return s;
+  return "vlc";
 }
 
 function normalizeServerUrl(rawUrl) {
-  let s = String(rawUrl || "").trim();
-  if (!s) return "";
-  if (!/^https?:\/\//i.test(s)) {
-    s = `http://${s}`;
-  }
-  s = s.replace(/\/+$/, "");
-  try {
-    const u = new URL(s);
-    if (!u.hostname) return "";
-    return `${u.protocol}//${u.host}${u.pathname.replace(/\/+$/, "")}`;
-  } catch (_) {
-    return "";
-  }
+  return cloudCore.normalizeServerUrl(rawUrl);
 }
 
 function ensureNasBridgeSettings(plugin) {
@@ -74,7 +82,15 @@ function ensureNasBridgeSettings(plugin) {
     plugin.settings.nasBridge && typeof plugin.settings.nasBridge === "object"
       ? plugin.settings.nasBridge
       : {};
-  const norm = {
+  const target =
+    plugin.settings.nasBridge &&
+    typeof plugin.settings.nasBridge === "object" &&
+    !Array.isArray(plugin.settings.nasBridge)
+      ? plugin.settings.nasBridge
+      : (plugin.settings.nasBridge = {});
+  const authModeRaw = String(raw.authMode || "").trim().toLowerCase();
+  const authMode = authModeRaw === "none" || authModeRaw === "password" ? authModeRaw : "token";
+  Object.assign(target, {
     enabled: raw.enabled === true,
     serverType: normalizeServerType(raw.serverType),
     serverUrl: String(raw.serverUrl || "").trim(),
@@ -82,10 +98,14 @@ function ensureNasBridgeSettings(plugin) {
     userId: String(raw.userId || "").trim(),
     serverName: String(raw.serverName || "").trim(),
     serverId: String(raw.serverId || "").trim(),
+    rootPath: cloudCore.normalizeCloudRootPath(raw.rootPath || "/"),
+    authMode,
+    username: String(raw.username || "").trim(),
+    password: String(raw.password || ""),
+    mobilePlayer: normalizeMobilePlayerPreference(raw.mobilePlayer),
     lastTestedAtMs: Number(raw.lastTestedAtMs) || 0
-  };
-  plugin.settings.nasBridge = norm;
-  return norm;
+  });
+  return target;
 }
 
 function isNasBridgeEnabled(pluginOrCfg) {
@@ -93,16 +113,32 @@ function isNasBridgeEnabled(pluginOrCfg) {
     pluginOrCfg && pluginOrCfg.settings
       ? ensureNasBridgeSettings(pluginOrCfg)
       : Object.assign({}, DEFAULT_NAS_BRIDGE_SETTINGS, pluginOrCfg || {});
-  return Boolean(cfg.enabled === true && normalizeServerUrl(cfg.serverUrl) && String(cfg.apiKey || "").trim());
+  if (cfg.enabled !== true || !normalizeServerUrl(cfg.serverUrl)) return false;
+  const st = normalizeServerType(cfg.serverType);
+  if (st === "openlist") {
+    const am = cloudCore.resolveOpenListAuthMode(cfg);
+    if (am === "token") return Boolean(String(cfg.apiKey || "").trim());
+    if (am === "password") return Boolean(String(cfg.username || "").trim() && String(cfg.password || ""));
+    return true;
+  }
+  if (st === "webdav") {
+    return true;
+  }
+  return Boolean(String(cfg.apiKey || "").trim());
 }
 
 function getNasServerLabel(serverType) {
-  return normalizeServerType(serverType) === "emby" ? "Emby" : "Jellyfin";
+  const st = normalizeServerType(serverType);
+  if (st === "emby") return "Emby";
+  if (st === "openlist") return "OpenList";
+  if (st === "webdav") return "WebDAV";
+  return "Jellyfin";
 }
 
 function clearNasBridgeCache() {
   _seriesCache.clear();
   _episodesCache.clear();
+  cloudCore.clearCloudBridgeCaches();
 }
 
 /* ==================== HTTP 只读请求封装（兼容 Obsidian requestUrl 与测试桩） ==================== */
@@ -215,15 +251,110 @@ async function nasRequestJson(baseUrl, apiPath, apiKey, opts = {}) {
 
 /* ==================== 连接测试与自动匹配用户 ==================== */
 
+function createCloudHttpAdapter(opts = {}) {
+  const timeoutMs = Math.max(1500, Number(opts.timeoutMs) || REQUEST_TIMEOUT_MS);
+  const fetcher = typeof opts.fetcher === "function" ? opts.fetcher : null;
+  return {
+    async request(reqOpts) {
+      if (fetcher) {
+        const res = await fetcher(reqOpts.url, {
+          method: reqOpts.method || "GET",
+          headers: reqOpts.headers || {},
+          body: reqOpts.body
+        });
+        const status = Number(res?.status) || (res?.ok ? 200 : 500);
+        const text = typeof res?.text === "string" ? res.text : (res?.data && typeof res.data === "string" ? res.data : "");
+        const json = res?.json !== undefined ? res.json : (res?.data && typeof res.data === "object" ? res.data : null);
+        return { ok: status >= 200 && status < 300, status, text, json };
+      }
+
+      const reqUrlFn = obsidianMod && typeof obsidianMod.requestUrl === "function" ? obsidianMod.requestUrl : null;
+      if (reqUrlFn) {
+        let timer = null;
+        try {
+          const reqPromise = reqUrlFn({
+            url: reqOpts.url,
+            method: reqOpts.method || "GET",
+            headers: reqOpts.headers || {},
+            body: reqOpts.body,
+            throw: false
+          });
+          reqPromise.catch(() => {});
+          const resp = await Promise.race([
+            reqPromise,
+            new Promise((_, reject) => {
+              timer = setTimeout(() => reject(new Error("连接超时，请检查云端地址或网络连通性")), timeoutMs);
+            })
+          ]);
+          const status = Number(resp?.status) || 0;
+          const text = typeof resp?.text === "string" ? resp.text : "";
+          let json = resp?.json;
+          if (json === undefined && text.trim() && /^\s*[\[{]/.test(text)) {
+            try { json = JSON.parse(text); } catch (_) { json = null; }
+          }
+          return { ok: status >= 200 && status < 300, status, text, json };
+        } catch (err) {
+          return { ok: false, status: 0, error: err?.message || "请求失败" };
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+      }
+
+      if (typeof fetch === "function") {
+        let timer = null;
+        const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+        if (ctrl) timer = setTimeout(() => { try { ctrl.abort(); } catch (_) {} }, timeoutMs);
+        try {
+          const resp = await fetch(reqOpts.url, {
+            method: reqOpts.method || "GET",
+            headers: reqOpts.headers || {},
+            body: reqOpts.body,
+            signal: ctrl ? ctrl.signal : undefined
+          });
+          const text = await resp.text().catch(() => "");
+          let json = null;
+          if (text && /^\s*[\[{]/.test(text)) {
+            try { json = JSON.parse(text); } catch (_) {}
+          }
+          return { ok: resp.ok, status: resp.status, text, json };
+        } catch (err) {
+          return { ok: false, status: 0, error: err?.message || "连接失败" };
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+      }
+      return { ok: false, status: 0, error: "当前运行环境不支持 HTTP 请求" };
+    }
+  };
+}
+
 async function testNasConnection(pluginOrCfg, opts = {}) {
   const cfg =
     pluginOrCfg && pluginOrCfg.settings
       ? ensureNasBridgeSettings(pluginOrCfg)
       : Object.assign({}, DEFAULT_NAS_BRIDGE_SETTINGS, pluginOrCfg || {});
 
-  const baseUrl = normalizeServerUrl(opts.serverUrl !== undefined ? opts.serverUrl : cfg.serverUrl);
-  const apiKey = String(opts.apiKey !== undefined ? opts.apiKey : cfg.apiKey).trim();
-  const preferredUserId = String(opts.userId !== undefined ? opts.userId : cfg.userId).trim();
+  const effectiveCfg = Object.assign({}, cfg, {
+    serverType: normalizeServerType(opts.serverType !== undefined ? opts.serverType : cfg.serverType),
+    serverUrl: opts.serverUrl !== undefined ? opts.serverUrl : cfg.serverUrl,
+    apiKey: opts.apiKey !== undefined ? opts.apiKey : cfg.apiKey,
+    userId: opts.userId !== undefined ? opts.userId : cfg.userId,
+    rootPath: opts.rootPath !== undefined ? opts.rootPath : cfg.rootPath,
+    authMode: opts.authMode !== undefined ? opts.authMode : cfg.authMode,
+    username: opts.username !== undefined ? opts.username : cfg.username,
+    password: opts.password !== undefined ? opts.password : cfg.password
+  });
+
+  if (effectiveCfg.serverType === "openlist") {
+    return await cloudCore.testOpenListConnection(effectiveCfg, Object.assign({}, opts, { adapter: opts.adapter || createCloudHttpAdapter(opts) }));
+  }
+  if (effectiveCfg.serverType === "webdav") {
+    return await cloudCore.testWebDavConnection(effectiveCfg, Object.assign({}, opts, { adapter: opts.adapter || createCloudHttpAdapter(opts) }));
+  }
+
+  const baseUrl = normalizeServerUrl(effectiveCfg.serverUrl);
+  const apiKey = String(effectiveCfg.apiKey || "").trim();
+  const preferredUserId = String(effectiveCfg.userId || "").trim();
 
   if (!baseUrl) {
     return { ok: false, error: "请先填写有效的 Emby / Jellyfin 服务器地址（例如 http://192.168.1.10:8096）" };
@@ -470,7 +601,48 @@ function pickBestNasEpisode(episodes, targetEpNum, preferredSeason = null) {
 }
 
 /**
- * 只读查询并匹配指定番剧的某集 NAS 串流信息（带内存 TTL 缓存）。
+ * 零网络快速检查内存中是否已有该作品的云端媒体命中缓存（供主舞台主按钮同步渲染使用）
+ */
+function peekCachedNasEpisode(pluginOrCfg, item, episodeNum = null) {
+  const cfg =
+    pluginOrCfg && pluginOrCfg.settings
+      ? ensureNasBridgeSettings(pluginOrCfg)
+      : Object.assign({}, DEFAULT_NAS_BRIDGE_SETTINGS, pluginOrCfg || {});
+  if (!isNasBridgeEnabled(cfg) || !item) return null;
+  const st = normalizeServerType(cfg.serverType);
+  if (st === "openlist" || st === "webdav") {
+    return cloudCore.peekCachedCloudMatch(cfg, item);
+  }
+  const baseUrl = normalizeServerUrl(cfg.serverUrl);
+  const userId = String(cfg.userId || "").trim();
+  if (!baseUrl || !userId) return null;
+  const seriesCacheKey = `${baseUrl}|${userId}|${item.subjectId || normalizeTitleForNasMatch(item.name || item.japaneseName)}`;
+  const cached = _seriesCache.get(seriesCacheKey);
+  const now = Date.now();
+  if (!cached || cached.expiresAt <= now || !cached.series) return null;
+  if (String(cached.series.Type || "") === "Movie") {
+    return { found: true, serverType: st, serverLabel: getNasServerLabel(st), seriesName: cached.series.Name };
+  }
+  const epCacheKey = `${baseUrl}|${userId}|series:${cached.series.Id}`;
+  const cachedEps = _episodesCache.get(epCacheKey);
+  if (!cachedEps || cachedEps.expiresAt <= now || !Array.isArray(cachedEps.episodes)) {
+    return null;
+  }
+  const targetEp = Math.max(1, parseInt(episodeNum, 10) || (Number(item.watchedEpisodes) || 0) + 1);
+  const preferredSeason = noteUtils.parseExplicitSeasonNumber(item.name || "");
+  const matchedEp = pickBestNasEpisode(cachedEps.episodes, targetEp, preferredSeason);
+  if (!matchedEp) return null;
+  return {
+    found: true,
+    serverType: st,
+    serverLabel: getNasServerLabel(st),
+    seriesName: cached.series.Name,
+    episodeNumber: Number(matchedEp.IndexNumber) || targetEp
+  };
+}
+
+/**
+ * 只读查询并匹配指定番剧的某集云盘 / NAS 串流信息（带内存 TTL 缓存）。
  * 当 `nasBridge.enabled !== true` 时立即返回 `{ found: false, reason: "disabled" }`，绝不发起任何网络请求！
  */
 async function resolveNasEpisodeForAnime(pluginOrCfg, item, episodeNum = null, opts = {}) {
@@ -482,6 +654,36 @@ async function resolveNasEpisodeForAnime(pluginOrCfg, item, episodeNum = null, o
   if (cfg.enabled !== true) {
     return { found: false, reason: "disabled" };
   }
+  const targetEp = Math.max(
+    1,
+    parseInt(episodeNum, 10) || (Number(item?.watchedEpisodes) || 0) + 1
+  );
+  const st = normalizeServerType(cfg.serverType);
+  if (st === "openlist") {
+    return await cloudCore.resolveOpenListEpisode(
+      cfg,
+      item,
+      targetEp,
+      Object.assign({}, opts, {
+        adapter: opts.adapter || createCloudHttpAdapter(opts),
+        parseVideoEpisodeMeta: noteUtils.parseVideoEpisodeMeta,
+        parseExplicitSeasonNumber: noteUtils.parseExplicitSeasonNumber
+      })
+    );
+  }
+  if (st === "webdav") {
+    return await cloudCore.resolveWebDavEpisode(
+      cfg,
+      item,
+      targetEp,
+      Object.assign({}, opts, {
+        adapter: opts.adapter || createCloudHttpAdapter(opts),
+        parseVideoEpisodeMeta: noteUtils.parseVideoEpisodeMeta,
+        parseExplicitSeasonNumber: noteUtils.parseExplicitSeasonNumber
+      })
+    );
+  }
+
   const baseUrl = normalizeServerUrl(cfg.serverUrl);
   const apiKey = String(cfg.apiKey || "").trim();
   const userId = String(cfg.userId || "").trim();
@@ -492,10 +694,6 @@ async function resolveNasEpisodeForAnime(pluginOrCfg, item, episodeNum = null, o
     return { found: false, reason: "invalid_item" };
   }
 
-  const targetEp = Math.max(
-    1,
-    parseInt(episodeNum, 10) || (Number(item.watchedEpisodes) || 0) + 1
-  );
   const now = Date.now();
   const serverLabel = getNasServerLabel(cfg.serverType);
   const seriesCacheKey = `${baseUrl}|${userId}|${item.subjectId || normalizeTitleForNasMatch(item.name || item.japaneseName)}`;
@@ -649,6 +847,7 @@ function buildNasPlayerCliArgs(playerKind, exePath, streamUrl, options = {}) {
   const hhmmss = seconds > 0 ? noteUtils.formatSecondsToTimestamp(seconds, true) : "";
   const mediaTitle = String(options.mediaTitle || "").trim();
   const mpvIpcPath = String(options.mpvIpcPath || "").trim();
+  const authBasicToken = String(options.authBasicToken || "").trim();
 
   if (kind === "mpv") {
     const baseName = String(exePath || "").replace(/\\/g, "/").split("/").pop() || "";
@@ -659,6 +858,13 @@ function buildNasPlayerCliArgs(playerKind, exePath, streamUrl, options = {}) {
     }
     if (mediaTitle) {
       args.push(isIinaCli ? `--mpv-force-media-title=${mediaTitle}` : `--force-media-title=${mediaTitle}`);
+    }
+    if (authBasicToken) {
+      args.push(
+        isIinaCli
+          ? `--mpv-http-header-fields=Authorization: Basic ${authBasicToken}`
+          : `--http-header-fields=Authorization: Basic ${authBasicToken}`
+      );
     }
     if (hhmmss) {
       args.push(isIinaCli ? `--mpv-start=${hhmmss}` : `--start=${hhmmss}`);
@@ -711,31 +917,60 @@ function selectDesktopStreamPlayer(playerInfo) {
 }
 
 function openExternalWebUrl(url) {
-  const clean = String(url || "").trim();
-  if (!clean) return false;
-  try {
-    const el = tryRequireNode("electron");
-    if (el && el.shell && typeof el.shell.openExternal === "function") {
-      el.shell.openExternal(clean);
-      return true;
+  return openExternalUrlInSystemBrowser(url);
+}
+
+function getMobileStreamSchemes(playerKind, streamUrl) {
+  return cloudCore.buildMobilePlayerStreamSchemes(playerKind, streamUrl, {
+    isIos: isIosEnv(),
+    isAndroid: isAndroidEnv()
+  });
+}
+
+function buildCloudOfflineDownloadUrl(resolved, pluginOrCfg) {
+  const cfg =
+    pluginOrCfg && pluginOrCfg.settings
+      ? ensureNasBridgeSettings(pluginOrCfg)
+      : Object.assign({}, DEFAULT_NAS_BRIDGE_SETTINGS, pluginOrCfg || {});
+  return cloudCore.buildCloudOfflineDownloadUrl(resolved, cfg);
+}
+
+async function downloadNasEpisodeOffline(plugin, item, episodeNum = null, opts = {}) {
+  const NoticeClass = globalThis.__BangumiManagerNotice;
+  const resolved =
+    opts.resolved && opts.resolved.found
+      ? opts.resolved
+      : await resolveNasEpisodeForAnime(plugin, item, episodeNum, opts);
+  if (!resolved || !resolved.found) {
+    if (NoticeClass && !opts.silent) {
+      new NoticeClass(`未在云盘 / NAS 中找到《${item?.name || "该作品"}》第 ${episodeNum || 1} 集。`, 4000);
     }
-  } catch (_) {}
-  try {
-    if (typeof window !== "undefined" && typeof window.open === "function") {
-      window.open(clean, "_blank", "noopener,noreferrer");
-      return true;
-    }
-  } catch (_) {}
-  return false;
+    return { ok: false, reason: resolved?.reason || "not_found", resolved };
+  }
+  const downloadUrl = buildCloudOfflineDownloadUrl(resolved, plugin);
+  const opened = openExternalWebUrl(downloadUrl);
+  if (NoticeClass && !opts.silent) {
+    new NoticeClass(
+      opened
+        ? `已调用系统浏览器下载《${item?.name || resolved.seriesName}》第 ${String(resolved.episodeNumber).padStart(2, "0")} 集到本地下载目录。`
+        : "未能唤起系统下载，请检查服务器直链是否有效。",
+      4500
+    );
+  }
+  return { ok: opened, mode: "offline_download", downloadUrl, episodeNumber: resolved.episodeNumber };
 }
 
 /**
- * 拉起 NAS 剧集串流播放：
+ * 拉起云盘 / NAS 剧集串流播放：
  * - 桌面端优先调用本地外置播放器（PotPlayer / MPV / VLC / MPC）直连 `directStreamUrl`（MPV 自动挂 IPC 伴随）；
- * - 移动端或未探测到可串流播放器时打开 Emby / Jellyfin 网页端播放页面。
+ * - 移动端支持按偏好唤起 VLC / Infuse / nPlayer / MPV 协议硬解串流（带安全回退），或打开网页端播放。
  */
 async function launchNasEpisodeStream(plugin, item, episodeNum = null, opts = {}) {
   const NoticeClass = globalThis.__BangumiManagerNotice;
+  const cfg =
+    plugin && plugin.settings
+      ? ensureNasBridgeSettings(plugin)
+      : Object.assign({}, DEFAULT_NAS_BRIDGE_SETTINGS, plugin || {});
   const resolved =
     opts.resolved && opts.resolved.found
       ? opts.resolved
@@ -743,15 +978,20 @@ async function launchNasEpisodeStream(plugin, item, episodeNum = null, opts = {}
 
   if (!resolved || !resolved.found) {
     if (NoticeClass && !opts.silent) {
+      const label = getNasServerLabel(cfg.serverType);
       const reasonMsg =
         resolved?.reason === "disabled"
-          ? "NAS 媒体库桥接尚未开启。"
+          ? "云盘 / NAS 媒体协同尚未开启。"
           : resolved?.reason === "incomplete_config"
-          ? "NAS 桥接配置不完整，请先在设置页完成连接测试。"
-          : `未在 NAS 媒体库中找到《${item?.name || "该作品"}》第 ${episodeNum || 1} 集。`;
+          ? `${label} 配置不完整，请先在设置页完成连接测试。`
+          : `未在 ${label} 媒体库中找到《${item?.name || "该作品"}》第 ${episodeNum || 1} 集。`;
       new NoticeClass(reasonMsg, 4200);
     }
     return { ok: false, reason: resolved?.reason || "not_found", resolved };
+  }
+
+  if (opts.offlineDownload) {
+    return await downloadNasEpisodeOffline(plugin, item, resolved.episodeNumber, Object.assign({}, opts, { resolved }));
   }
 
   const epLabel = `第 ${String(resolved.episodeNumber).padStart(2, "0")} 集`;
@@ -760,11 +1000,63 @@ async function launchNasEpisodeStream(plugin, item, episodeNum = null, opts = {}
   const seconds = normTs ? noteUtils.parseTimestampToSeconds(normTs) : 0;
 
   if (isMobileEnv() || !isDesktopNodeAvailable() || opts.preferWeb) {
+    const mobilePlayer = opts.preferWeb
+      ? "web"
+      : String(opts.mobilePlayer || cfg.mobilePlayer || "vlc").toLowerCase();
+
+    if (normTs && typeof navigator !== "undefined" && navigator.clipboard) {
+      navigator.clipboard.writeText(normTs).catch(() => {});
+    }
+
+    if (mobilePlayer === "copy") {
+      if (typeof navigator !== "undefined" && navigator.clipboard && resolved.directStreamUrl) {
+        await navigator.clipboard.writeText(resolved.directStreamUrl).catch(() => {});
+      }
+      if (NoticeClass && !opts.silent) {
+        new NoticeClass(`已复制 ${resolved.serverLabel}《${item?.name || resolved.seriesName}》${epLabel} 串流直链。`, 3800);
+      }
+      return {
+        ok: true,
+        mode: "copy_url",
+        serverLabel: resolved.serverLabel,
+        directStreamUrl: resolved.directStreamUrl,
+        webUrl: resolved.webUrl,
+        episodeNumber: resolved.episodeNumber
+      };
+    }
+
+    if (mobilePlayer !== "web" && resolved.directStreamUrl) {
+      const schemes = getMobileStreamSchemes(mobilePlayer, resolved.directStreamUrl);
+      if (schemes.length > 0 && typeof openExternalSchemeWithFallback === "function") {
+        openExternalSchemeWithFallback(schemes, resolved.webUrl, {
+          stepDelayMs: 1550,
+          onFallback: opts.onSchemeFallback,
+          onLeftApp: opts.onLeftApp
+        });
+        if (NoticeClass && !opts.silent) {
+          new NoticeClass(
+            `正在唤起 ${mobilePlayer.toUpperCase()} 串流播放《${item?.name || resolved.seriesName}》${epLabel}${normTs ? `（时间码 ${normTs} 已复制）` : ""}。`,
+            3800
+          );
+        }
+        return {
+          ok: true,
+          mode: "mobile_scheme",
+          playerKind: mobilePlayer,
+          schemes,
+          serverLabel: resolved.serverLabel,
+          webUrl: resolved.webUrl,
+          directStreamUrl: resolved.directStreamUrl,
+          episodeNumber: resolved.episodeNumber
+        };
+      }
+    }
+
     const opened = openExternalWebUrl(resolved.webUrl);
     if (NoticeClass && !opts.silent) {
       new NoticeClass(
         opened
-          ? `已在 ${resolved.serverLabel} 网页端打开《${item?.name || resolved.seriesName}》${epLabel}。`
+          ? `已在 ${resolved.serverLabel} 网页端打开《${item?.name || resolved.seriesName}》${epLabel}${normTs ? `（时间码 ${normTs} 已复制）` : ""}。`
           : `未能打开 ${resolved.serverLabel} 网页播放链接，请检查服务器地址。`,
         4000
       );
@@ -819,7 +1111,8 @@ async function launchNasEpisodeStream(plugin, item, episodeNum = null, opts = {}
   const cliArgs = buildNasPlayerCliArgs(pickedPlayer.kind, pickedPlayer.exePath, resolved.directStreamUrl, {
     seconds,
     mediaTitle,
-    mpvIpcPath
+    mpvIpcPath,
+    authBasicToken: resolved.authBasicToken || ""
   });
 
   const cp = tryRequireNode("child_process");
@@ -885,6 +1178,7 @@ async function launchNasEpisodeStream(plugin, item, episodeNum = null, opts = {}
 module.exports = {
   DEFAULT_NAS_BRIDGE_SETTINGS,
   normalizeServerType,
+  normalizeMobilePlayerPreference,
   normalizeServerUrl,
   ensureNasBridgeSettings,
   isNasBridgeEnabled,
@@ -894,9 +1188,13 @@ module.exports = {
   buildNasDirectStreamUrl,
   buildNasWebUrl,
   buildNasPlayerCliArgs,
+  getMobileStreamSchemes,
+  buildCloudOfflineDownloadUrl,
   scoreNasSeriesCandidate,
   pickBestNasEpisode,
+  peekCachedNasEpisode,
   testNasConnection,
   resolveNasEpisodeForAnime,
+  downloadNasEpisodeOffline,
   launchNasEpisodeStream
 };

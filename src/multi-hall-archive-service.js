@@ -4,12 +4,14 @@ const roxyMascotService = require("./roxy-mascot-service.js");
 const reviewStudioService = require("./review-studio-service.js");
 const localMediaIndexService = require("./local-media-index-service.js");
 const v07Core = require("./v07-core.js");
+const { normalizeAppearance } = require("./v07-themes.js");
 const { paperSlipSwap, withPreservedScroll } = require("./v08-motion-and-lens.js");
 const { renderGallerySanctuary } = require("./v08-gallery-sanctuary.js");
 const {
   tryRequireNode,
   isMobileEnv,
   isIosEnv,
+  openExternalUrlInSystemBrowser,
   openExternalSchemeWithFallback,
   isDesktopNodeAvailable,
   toExternalLocalMediaUrl,
@@ -3507,12 +3509,7 @@ function _renderIllustrationGalleryWorkspaceInner(plugin, container, vaultAnimeI
       uiState.activeFolio = "all";
     }
 
-    const motionTier =
-      plugin.settings?.v07Motion === false
-        ? "off"
-        : ["full", "lite", "off"].includes(plugin.settings?.v07MotionTier)
-        ? plugin.settings.v07MotionTier
-        : "full";
+    const motionTier = normalizeAppearance(plugin.settings?.archiveAppearance).motionLevel || "off";
 
     const handle = renderGallerySanctuary(stageHost, {
       filteredItems: searchFiltered,
@@ -6183,9 +6180,7 @@ function launchLocalGameProcess(plugin, game, onSessionEnd) {
     if (typeof onSessionEnd === "function") onSessionEnd();
 
     if (/^https?:\/\//i.test(mobileUrl)) {
-      try {
-        window.open(mobileUrl, "_blank", "noopener,noreferrer");
-      } catch (_) {}
+      openExternalUrlInSystemBrowser(mobileUrl);
       if (Notice) new Notice(`已打开《${game.title}》链接，游玩计时已同步开启`);
       return;
     }
@@ -7722,7 +7717,7 @@ function openGameDetailAndNotesModal(plugin, game, onRefresh, openOptions = {}) 
         link.title = g.url || "";
         link.onclick = (ev) => {
           ev.preventDefault();
-          if (g.url) window.open(g.url, "_blank");
+          if (g.url) openExternalUrlInSystemBrowser(g.url);
         };
         const subLine = bodyBox.createDiv("curator-gj-guide-sub");
         if (host && host !== titleText) subLine.createSpan({ cls: "curator-gj-guide-host", text: host });

@@ -15,7 +15,7 @@ module.exports = String.raw`
 @container bm7stage (max-width: 719px){
   .bm7-game-grid{grid-template-areas:"hero" "pick" "rhythm" "side";}
 }
-.bm7-ghero{min-height:260px;}
+.bm7-ghero{min-height:260px;margin-top:10px;}
 .bm7-ghero-plate{width:auto;height:clamp(150px,19cqw,230px);}
 .bm7-ghero-plate .bm7-gcover{height:100%;width:auto;aspect-ratio:var(--ar);border-radius:5px;}
 .bm7-ghero-figs{display:grid;grid-template-columns:repeat(4,minmax(0,auto));justify-content:start;gap:4px 26px;margin:2px 0 2px;}
@@ -24,6 +24,7 @@ module.exports = String.raw`
 .bm7-ghero-fig-val{font-size:17px;font-weight:800;color:var(--bm7-ink);font-variant-numeric:tabular-nums;white-space:nowrap;}
 .bm7-btn.is-timing{border-color:var(--bm7-live);color:var(--bm7-live);}
 .bm7-root[data-bm7-motion="on"] .bm7-btn.is-timing .bm7-ico{animation:bm7-spin 3s linear infinite;}
+.bm7-root[data-bm7-motion-tier="lite"] .bm7-btn.is-timing .bm7-ico{animation:none !important;}
 .bm7-gsum{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;}
 .bm7-seg.is-mini{padding:2px;margin:-2px 0 0 -2px;}
 .bm7-seg.is-mini .bm7-seg-btn{height:22px;padding:0 8px;font-size:12px;}
@@ -40,6 +41,11 @@ module.exports = String.raw`
   .bm7-ghero .bm7-hero-info{padding-top:10px;padding-right:0;}
   .bm7-ghero-figs{gap:6px 10px;}
   .bm7-ghero-fig-val{font-size:15px;}
+}
+@container bm7stage (max-width: 440px){
+  .bm7-ghero .bm7-hero-main{grid-template-columns:minmax(0,1fr);gap:10px;padding:0 12px 12px;}
+  .bm7-ghero-plate{width:96px;max-height:138px;margin:-14px 0 0;justify-self:start;}
+  .bm7-ghero .bm7-hero-info{padding-top:2px;gap:8px;min-width:0;}
 }
 
 /* ====================== 全部游戏 ====================== */
@@ -104,6 +110,8 @@ module.exports = String.raw`
 @container bm7stage (max-width: 719px){ .bm7-gjust{--row-h:190px;gap:14px 10px;} }
 @container bm7stage (max-width: 460px){
   .bm7-glib{padding:14px;}
+  div.bm7-root .bm7-glib-toolbar .bm7-seg,div.bm7-root .bm7-glib-toolbar .bm7-seg.is-scroll{display:flex !important;flex-wrap:wrap !important;overflow-x:visible !important;gap:4px !important;max-width:100% !important;}
+  div.bm7-root .bm7-glib-toolbar .bm7-seg .bm7-seg-btn{padding:0 8px !important;font-size:12px !important;}
   .bm7-gjust{--row-h:150px;gap:14px 10px;}
   .bm7-glib-search{max-width:none;}
   .bm7-gcard-body{padding-right:30px;}
@@ -129,7 +137,7 @@ module.exports = String.raw`
 /* ====================== 详情与统计抽屉 ====================== */
 .bm7-drawer{position:fixed;inset:0;z-index:48;display:flex;justify-content:flex-end;background:transparent !important;}
 .bm7-drawer-scrim{position:absolute;inset:0;background:rgb(10 10 14 / .34);animation:bm7-fade-in .2s ease;}
-.bm7-drawer-sheet{position:relative;width:min(500px,100%);height:100%;background:var(--bm7-surface);border-left:1px solid var(--bm7-line);box-shadow:-30px 0 60px -30px rgb(0 0 0 / .5);
+.bm7-drawer-sheet{position:relative;width:min(500px,100%);height:100%;container-type:inline-size;container-name:bm7drawer;background:var(--bm7-surface);border-left:1px solid var(--bm7-line);box-shadow:-30px 0 60px -30px rgb(0 0 0 / .5);
   animation:bm7-drawer-in .28s cubic-bezier(.2,.9,.3,1);display:flex;flex-direction:column;min-width:0;}
 .bm7-root[data-bm7-theme="glow"] .bm7-drawer-sheet{background:color-mix(in srgb,var(--bm7-bg) 92%,transparent);-webkit-backdrop-filter:blur(28px);backdrop-filter:blur(28px);}
 .bm7-drawer.is-leaving .bm7-drawer-sheet{transform:translateX(30px);opacity:0;transition:all .2s ease;}
@@ -188,6 +196,7 @@ module.exports = String.raw`
   color:var(--bm7-ok);background:color-mix(in srgb,var(--bm7-ok) 14%,transparent);border:1px solid color-mix(in srgb,var(--bm7-ok) 28%,transparent);white-space:nowrap;}
 .bm7-glive-dot{width:7px;height:7px;border-radius:50%;background:var(--bm7-ok);flex-shrink:0;}
 .bm7-root[data-bm7-motion="on"] .bm7-glive-dot{animation:bm7-live-pulse 1.8s ease-in-out infinite;}
+.bm7-root[data-bm7-motion-tier="lite"] .bm7-glive-dot{animation:none !important;}
 @keyframes bm7-live-pulse{0%,100%{opacity:1;transform:scale(1);}50%{opacity:.45;transform:scale(.82);}}
 .bm7-gcard-status.is-live{background:color-mix(in srgb,var(--bm7-ok) 92%,#000 0%);color:#fff;gap:5px;}
 .bm7-gcard-status.is-live .bm7-glive-dot{width:6px;height:6px;background:#fff;}
@@ -234,7 +243,7 @@ module.exports = String.raw`
 .bm7-gsrc-pill.is-loading{background:color-mix(in srgb,var(--bm7-ink) 6%,transparent);color:var(--bm7-ink-3);}
 .bm7-gsrc-pill.is-timeout,.bm7-gsrc-pill.is-error{background:color-mix(in srgb,var(--bm7-gold) 14%,transparent);color:var(--bm7-gold);}
 .bm7-gsrc-pill.is-empty{background:color-mix(in srgb,var(--bm7-ink) 6%,transparent);color:var(--bm7-ink-3);}
-.bm7-gsrc-results{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:10px;}
+.bm7-gsrc-results{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,250px),1fr));gap:10px;}
 .bm7-gsrc-card{display:grid;grid-template-columns:62px minmax(0,1fr);gap:12px;padding:10px;border-radius:12px;border:1px solid var(--bm7-line);background:var(--bm7-surface);}
 .bm7-gsrc-cover .bm7-cover{aspect-ratio:2/3;border-radius:6px;}
 .bm7-gsrc-info{display:flex;flex-direction:column;gap:4px;min-width:0;}

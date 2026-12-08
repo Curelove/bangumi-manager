@@ -13,7 +13,7 @@
  * 4. 跨端安全：严禁裸调 Node 内置模块，兼容桌面端与移动端。
  */
 
-const { isMobileEnv } = require("./platform-env.js");
+const { isMobileEnv, openExternalUrlInSystemBrowser } = require("./platform-env.js");
 const v07Core = require("./v07-core.js");
 const v07Themes = require("./v07-themes.js");
 
@@ -25,6 +25,23 @@ try {
 const BGM_API_BASE = "https://api.bgm.tv";
 const BGM_USER_AGENT = "Curelove/bangumi-manager (https://github.com/Curelove/bangumi-manager)";
 const BGM_TOKEN_GENERATE_URL = "https://next.bgm.tv/demo/access-token";
+const BGM_TOKEN_REQUIRED_SCOPES = [
+  {
+    scope: "read:collection",
+    label: "获取用户收藏",
+    reason: "拉取你的云端追番清单（含私密收藏）与本地核对"
+  },
+  {
+    scope: "write:collection",
+    label: "修改用户收藏",
+    reason: "把本地更新的观看状态、看到第几话、评分与可选短评写回 Bangumi"
+  },
+  {
+    scope: "read:user",
+    label: "获取账号设置",
+    reason: "验证令牌归属并只读识别昵称与账号 ID（不修改账号设置）"
+  }
+];
 const AUTO_PUSH_DEBOUNCE_MS = 2500;
 const EPISODE_LIST_CACHE_TTL_MS = 30 * 60 * 1000;
 const MAX_SHORT_COMMENT_LEN = 380;
@@ -63,6 +80,7 @@ const _episodeListCache = new Map();
 
 const EXTRA_SVG_PATHS = {
   shield: '<path d="M12 3.5 5 6.3v5.4c0 4.5 3 8.1 7 9.3 4-1.2 7-4.8 7-9.3V6.3z"/><path d="m9.2 12.2 2 2 3.8-4"/>',
+  copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
   arrowUp: '<path d="M12 18.5V5.5M6.5 11 12 5.5 17.5 11"/>',
   arrowDown: '<path d="M12 5.5v13M6.5 13 12 18.5 17.5 13"/>',
   key: '<circle cx="8.2" cy="14.2" r="3.7"/><path d="m11 11.4 7.5-7.4M15.8 6.7l2.4 2.4M13.3 9.2l2 2"/>',
@@ -113,7 +131,13 @@ function ensureBangumiSyncSettings(plugin) {
         .slice(-200)
     : [];
 
-  const norm = {
+  const target =
+    plugin.settings.bangumiSync &&
+    typeof plugin.settings.bangumiSync === "object" &&
+    !Array.isArray(plugin.settings.bangumiSync)
+      ? plugin.settings.bangumiSync
+      : (plugin.settings.bangumiSync = {});
+  Object.assign(target, {
     accessToken: String(raw.accessToken || "").trim(),
     verifiedUser,
     autoPushOnEdit: raw.autoPushOnEdit === true,
@@ -121,9 +145,8 @@ function ensureBangumiSyncSettings(plugin) {
     protectLocalDecimalScore: raw.protectLocalDecimalScore !== false,
     pendingQueue,
     lastSyncAtMs: Number(raw.lastSyncAtMs) || 0
-  };
-  plugin.settings.bangumiSync = norm;
-  return norm;
+  });
+  return target;
 }
 
 function hasConfiguredBangumiToken(plugin) {
@@ -277,9 +300,71 @@ async function bgmApiRequest(plugin, method, apiPath, options = {}) {
 
 /* ==================== 令牌验证 / 收藏写入 / 章节进度推送 ==================== */
 
+/**
+ * 清洗用户粘贴进来的 Bangumi 个人令牌：
+ * 自动剥离首尾/内部误复制的空白换行、引号（" / ' / `）以及前导 "Bearer " 前缀。
+ */
+function sanitizeBangumiTokenInput(raw) {
+  let s = String(raw || "").trim();
+  if (!s) return "";
+  s = s.replace(/^["'`“”‘’]+|["'`“”‘’]+$/g, "").trim();
+  s = s.replace(/^(?:bearer\s+)+/i, "").trim();
+  s = s.replace(/^["'`“”‘’]+|["'`“”‘’]+$/g, "").trim();
+  s = s.replace(/[\r\n\s]+/g, "");
+  return s;
+}
+
+async function copyUrlToClipboard(text) {
+  const clean = String(text || "").trim();
+  if (!clean) return false;
+  try {
+    if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      await navigator.clipboard.writeText(clean);
+      return true;
+    }
+  } catch (_) {}
+  try {
+    if (typeof document !== "undefined" && document.body) {
+      const ta = document.createElement("textarea");
+      ta.value = clean;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      ta.style.left = "-9999px";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      document.body.removeChild(ta);
+      return Boolean(ok);
+    }
+  } catch (_) {}
+  return false;
+}
+
+/**
+ * 统一将 Bangumi 接口返回的 HTTP 401/403 翻译为精准、可操作的中文排障提示。
+ */
+function formatBangumiAuthError(status, actionKind = "write", respJson = null) {
+  const code = Number(status) || 0;
+  if (code === 401) {
+    return "Bangumi 个人令牌无效或已过期（HTTP 401），请前往令牌页重新生成并粘贴新令牌。";
+  }
+  if (code === 403) {
+    if (actionKind === "verify") {
+      return "当前令牌缺少读取账号信息的权限（HTTP 403）。请重新生成令牌，并勾选「获取账号设置 read:user」「获取用户收藏 read:collection」「修改用户收藏 write:collection」。";
+    }
+    if (actionKind === "read_collections") {
+      return "当前令牌缺少读取收藏清单的权限（HTTP 403）。请重新生成令牌，并勾选「获取用户收藏 read:collection」（同时建议勾选「修改用户收藏 write:collection」与「获取账号设置 read:user」）。";
+    }
+    return "当前令牌缺少修改收藏的写入权限（HTTP 403）。请重新生成令牌，并确认勾选「修改用户收藏 write:collection」（同时勾选「获取用户收藏 read:collection」与「获取账号设置 read:user」）。";
+  }
+  const serverDesc = String(respJson?.description || respJson?.title || "").trim();
+  return serverDesc ? `Bangumi 接口返回异常（HTTP ${code || "网络错误"}：${serverDesc}）` : `Bangumi 接口请求失败（HTTP ${code || "网络错误"}）`;
+}
+
 async function verifyBangumiAccessToken(plugin, tokenOverride = undefined, opts = {}) {
   const cfg = ensureBangumiSyncSettings(plugin);
-  const token = tokenOverride !== undefined ? String(tokenOverride || "").trim() : cfg.accessToken;
+  const rawToken = tokenOverride !== undefined ? tokenOverride : cfg.accessToken;
+  const token = sanitizeBangumiTokenInput(rawToken);
   if (!token) {
     return { ok: false, status: 0, error: "请先粘贴 Bangumi 个人令牌（Access Token）。" };
   }
@@ -317,7 +402,12 @@ async function verifyBangumiAccessToken(plugin, tokenOverride = undefined, opts 
           await plugin.saveSettings().catch(() => {});
         }
       }
-      return { ok: false, status: resp.status, error: "个人令牌无效或已过期，请前往 Bangumi 重新生成。" };
+      return {
+        ok: false,
+        status: resp.status,
+        authFailure: true,
+        error: formatBangumiAuthError(resp.status, "verify", resp.json)
+      };
     }
     return {
       ok: false,
@@ -409,8 +499,12 @@ async function pushSubjectCollectionToBangumi(plugin, item, patch = {}, opts = {
         ok: false,
         method: "POST",
         status: postResp.status,
+        authFailure: postResp.status === 401 || postResp.status === 403,
         retryable: postResp.status === 429 || postResp.status >= 500,
-        error: `自动建档收藏失败（HTTP ${postResp.status}）`
+        error:
+          postResp.status === 401 || postResp.status === 403
+            ? formatBangumiAuthError(postResp.status, "write", postResp.json)
+            : `自动建档收藏失败（HTTP ${postResp.status}）`
       };
     }
 
@@ -418,10 +512,11 @@ async function pushSubjectCollectionToBangumi(plugin, item, patch = {}, opts = {
       ok: false,
       method: "PATCH",
       status: patchResp.status,
+      authFailure: patchResp.status === 401 || patchResp.status === 403,
       retryable: patchResp.status === 429 || patchResp.status >= 500,
       error:
-        patchResp.status === 401
-          ? "个人令牌已失效，请重新验证"
+        patchResp.status === 401 || patchResp.status === 403
+          ? formatBangumiAuthError(patchResp.status, "write", patchResp.json)
           : `更新云端收藏失败（HTTP ${patchResp.status}）`
     };
   } catch (err) {
@@ -590,8 +685,12 @@ async function pushEpisodeProgressToBangumi(plugin, item, watchedEpisodes, opts 
         return {
           ok: false,
           status: createRes.status,
+          authFailure: createRes.status === 401 || createRes.status === 403,
           retryable: createRes.status === 429 || createRes.status >= 500,
-          error: `自动建档收藏失败（HTTP ${createRes.status}）`
+          error:
+            createRes.status === 401 || createRes.status === 403
+              ? formatBangumiAuthError(createRes.status, "write", createRes.json)
+              : `自动建档收藏失败（HTTP ${createRes.status}）`
         };
       }
       const retryResp = await bgmApiRequest(plugin, "PATCH", `/v0/users/-/collections/${subjectId}/episodes`, {
@@ -603,17 +702,29 @@ async function pushEpisodeProgressToBangumi(plugin, item, watchedEpisodes, opts 
       return {
         ok: retryResp.status >= 200 && retryResp.status < 300,
         status: retryResp.status,
+        authFailure: retryResp.status === 401 || retryResp.status === 403,
         createdVia404Fallback: true,
         retryable: retryResp.status === 429 || retryResp.status >= 500,
-        error: retryResp.status >= 200 && retryResp.status < 300 ? "" : `推送章节失败（HTTP ${retryResp.status}）`
+        error:
+          retryResp.status >= 200 && retryResp.status < 300
+            ? ""
+            : retryResp.status === 401 || retryResp.status === 403
+            ? formatBangumiAuthError(retryResp.status, "write", retryResp.json)
+            : `推送章节失败（HTTP ${retryResp.status}）`
       };
     }
     return {
       ok: resp.status >= 200 && resp.status < 300,
       status: resp.status,
+      authFailure: resp.status === 401 || resp.status === 403,
       createdVia404Fallback: false,
       retryable: resp.status === 429 || resp.status >= 500,
-      error: resp.status >= 200 && resp.status < 300 ? "" : `推送章节失败（HTTP ${resp.status}）`
+      error:
+        resp.status >= 200 && resp.status < 300
+          ? ""
+          : resp.status === 401 || resp.status === 403
+          ? formatBangumiAuthError(resp.status, "write", resp.json)
+          : `推送章节失败（HTTP ${resp.status}）`
     };
   };
 
@@ -760,8 +871,8 @@ async function flushBangumiPendingQueue(plugin, opts = {}) {
             retryCount: (Number(job.retryCount) || 0) + 1
           })
         );
-        // 401 令牌失效或 429 限流时停止继续刷接口，保留余下队列
-        if (res && (res.status === 401 || res.status === 429)) {
+        // 401 令牌失效、403 权限不足或 429 限流时停止继续刷接口，保留余下队列
+        if (res && (res.status === 401 || res.status === 403 || res.status === 429)) {
           const restIdx = snapshot.indexOf(job) + 1;
           for (let j = restIdx; j < snapshot.length; j += 1) {
             remaining.push(snapshot[j]);
@@ -844,6 +955,12 @@ async function fetchBangumiUserCollections(plugin, opts = {}) {
     );
     if (!resp || resp.status < 200 || resp.status >= 300 || !resp.json) {
       if (guard === 1) {
+        if (resp && (resp.status === 401 || resp.status === 403)) {
+          const authErr = new Error(formatBangumiAuthError(resp.status, "read_collections", resp.json));
+          authErr.status = resp.status;
+          authErr.authFailure = true;
+          throw authErr;
+        }
         throw new Error(`拉取 Bangumi 云端收藏失败（HTTP ${resp?.status || "网络错误"}）`);
       }
       break;
@@ -1145,6 +1262,335 @@ async function applyRemoteEntryToLocal(plugin, entry, opts = {}) {
   }
 }
 
+/**
+ * 纯函数：计算单部作品选中「推向云端 / 拉回本地」后的真实原位变更预演（100% 镜像实际执行逻辑）。
+ */
+function computeSyncActionPreview(entry, decision = "keep", opts = {}) {
+  const dec = decision === "push" || decision === "pull" ? decision : "keep";
+  const protectDecimal = opts.protectLocalDecimalScore !== false;
+  const includeComment = Boolean(opts.includeComment);
+  const base = {
+    direction: dec,
+    modeLabel: "保持现状",
+    targetSide: "none",
+    createsTarget: false,
+    changes: [],
+    unchangedLabels: [],
+    protections: [],
+    warnings: [],
+    isNoOp: true
+  };
+  if (!entry || dec === "keep") return base;
+
+  const local = entry.localItem || null;
+  const remote = entry.remoteItem || null;
+  const normState = (s) => (s === "已弃" ? "抛弃" : String(s || "").trim());
+
+  const localScoreNum =
+    local && local.personalScore !== null && local.personalScore !== undefined && local.personalScore !== ""
+      ? Number(local.personalScore)
+      : null;
+  const validLocalScore = Number.isFinite(localScoreNum) && localScoreNum > 0 ? localScoreNum : null;
+  const validRemoteRate = remote && Number.isFinite(Number(remote.rate)) && Number(remote.rate) > 0 ? Number(remote.rate) : null;
+  const localEp = local ? Math.max(0, Number(local.watchedEpisodes) || 0) : 0;
+  const remoteEp = remote ? Math.max(0, Number(remote.epStatus) || 0) : 0;
+
+  if (dec === "push") {
+    if (!local) return base;
+    base.targetSide = "remote";
+    const creatingRemote = !remote;
+    base.createsTarget = creatingRemote;
+    base.modeLabel = creatingRemote ? "将在 Bangumi 云端新建收藏" : "即将写入 Bangumi 云端";
+
+    const targetState = normState(local.state) || "在看";
+    const prevState = remote ? normState(remote.remoteState) || "未分类" : "";
+    if (creatingRemote) {
+      base.changes.push({
+        field: "state",
+        label: "状态",
+        fromText: "未收藏",
+        toText: targetState,
+        tone: "accent",
+        noteBadge: "新建收藏"
+      });
+    } else if (targetState !== prevState) {
+      base.changes.push({
+        field: "state",
+        label: "状态",
+        fromText: prevState,
+        toText: targetState,
+        tone: "accent"
+      });
+    } else {
+      base.unchangedLabels.push("状态");
+    }
+
+    if (creatingRemote) {
+      if (localEp > 0) {
+        base.changes.push({
+          field: "ep",
+          label: "进度",
+          fromText: "第 0 话",
+          toText: `第 ${localEp} 话`,
+          tone: "ok",
+          noteBadge: `+${localEp} 话`
+        });
+      } else {
+        base.unchangedLabels.push("进度");
+      }
+    } else if (localEp !== remoteEp) {
+      const delta = localEp - remoteEp;
+      const isRetract = delta < 0;
+      base.changes.push({
+        field: "ep",
+        label: "进度",
+        fromText: `第 ${remoteEp} 话`,
+        toText: `第 ${localEp} 话`,
+        tone: isRetract ? "warn" : "ok",
+        noteBadge: isRetract ? `撤回 ${Math.abs(delta)} 话` : `+${delta} 话`
+      });
+      if (isRetract) {
+        base.warnings.push(`云端进度将从第 ${remoteEp} 话回退至第 ${localEp} 话（撤回 ${Math.abs(delta)} 话）`);
+      }
+    } else {
+      base.unchangedLabels.push("进度");
+    }
+
+    if (validLocalScore !== null) {
+      const targetIntRate = toBangumiIntegerRate(validLocalScore);
+      const hasDecimal = Math.abs(validLocalScore - Math.round(validLocalScore)) > 1e-6;
+      const decimalNote = hasDecimal ? `按 ${validLocalScore} 四舍五入 · 本地保留 ${validLocalScore}` : "";
+      if (creatingRemote || validRemoteRate === null) {
+        base.changes.push({
+          field: "score",
+          label: "评分",
+          fromText: "未评分",
+          toText: `${targetIntRate} 分`,
+          tone: "accent",
+          noteBadge: decimalNote
+        });
+      } else if (targetIntRate !== validRemoteRate) {
+        base.changes.push({
+          field: "score",
+          label: "评分",
+          fromText: `${validRemoteRate} 分`,
+          toText: `${targetIntRate} 分`,
+          tone: "accent",
+          noteBadge: decimalNote
+        });
+      } else {
+        base.unchangedLabels.push(hasDecimal ? `评分（本地 ${validLocalScore} ≈ 云端 ${validRemoteRate}）` : "评分");
+      }
+    } else if (validRemoteRate !== null) {
+      base.protections.push({ label: `本地未评 · 云端原评分 ${validRemoteRate} 分保留不变`, tone: "ok" });
+    } else {
+      base.unchangedLabels.push("评分");
+    }
+
+    const remoteComment = remote ? String(remote.comment || "").trim() : "";
+    const localShort = String(entry.localShortComment || "").trim();
+    if (includeComment && localShort) {
+      const willOverwrite = Boolean(remoteComment && remoteComment !== localShort);
+      base.changes.push({
+        field: "comment",
+        label: "短评",
+        fromText: remoteComment ? "云端原短评" : "无短评",
+        toText: `「${localShort.slice(0, 22)}${localShort.length > 22 ? "…" : ""}」`,
+        tone: willOverwrite ? "warn" : "accent",
+        noteBadge: willOverwrite ? "将替换原短评" : "写入短评"
+      });
+      if (willOverwrite) {
+        base.warnings.push("已勾选推送短评，将替换云端原有短评");
+      }
+    } else if (remoteComment) {
+      base.protections.push({ label: "云端原有短评不受影响", tone: "ok" });
+    } else {
+      base.unchangedLabels.push("短评");
+    }
+
+    base.isNoOp = base.changes.length === 0;
+    return base;
+  }
+
+  // dec === "pull"
+  if (!remote) return base;
+  base.targetSide = "local";
+  const creatingLocal = !local;
+  base.createsTarget = creatingLocal;
+  base.modeLabel = creatingLocal ? "将在本地笔记库新建动画笔记" : "即将更新本地笔记属性";
+
+  if (creatingLocal) {
+    base.changes.push({
+      field: "state",
+      label: "建档状态",
+      fromText: "未收录",
+      toText: remote.remoteState || "想看",
+      tone: "ok",
+      noteBadge: "新建笔记"
+    });
+    if (remoteEp > 0) {
+      base.changes.push({
+        field: "ep",
+        label: "进度",
+        fromText: "第 0 话",
+        toText: `第 ${remoteEp} 话`,
+        tone: "ok"
+      });
+    }
+    if (validRemoteRate !== null) {
+      base.changes.push({
+        field: "score",
+        label: "评分",
+        fromText: "未评分",
+        toText: `${validRemoteRate} 分`,
+        tone: "ok"
+      });
+    }
+    if (remote.comment) {
+      base.changes.push({
+        field: "comment",
+        label: "初始短评",
+        fromText: "空",
+        toText: `「${remote.comment.slice(0, 22)}${remote.comment.length > 22 ? "…" : ""}」`,
+        tone: "ok"
+      });
+    }
+    base.isNoOp = false;
+    return base;
+  }
+
+  const localStateNorm = normState(local.state);
+  const remoteStateNorm = normState(remote.remoteState);
+  if (remoteStateNorm && remoteStateNorm !== localStateNorm) {
+    base.changes.push({
+      field: "state",
+      label: "状态",
+      fromText: localStateNorm || "未设置",
+      toText: remoteStateNorm,
+      tone: "ok"
+    });
+  } else {
+    base.unchangedLabels.push("状态");
+  }
+
+  if (remoteEp !== localEp) {
+    const delta = remoteEp - localEp;
+    const isRetract = delta < 0;
+    base.changes.push({
+      field: "ep",
+      label: "进度",
+      fromText: `第 ${localEp} 话`,
+      toText: `第 ${remoteEp} 话`,
+      tone: isRetract ? "warn" : "ok",
+      noteBadge: isRetract ? `减少 ${Math.abs(delta)} 话` : `+${delta} 话`
+    });
+    if (isRetract) {
+      base.warnings.push(`本地进度将从第 ${localEp} 话改为第 ${remoteEp} 话`);
+    }
+  } else {
+    base.unchangedLabels.push("进度");
+  }
+
+  if (validRemoteRate !== null) {
+    const locked = isScoreProtectedByDecimalLock(validLocalScore, validRemoteRate, protectDecimal);
+    if (locked) {
+      base.protections.push({
+        label: `本地 ${validLocalScore} 分受小数护锁保护，不改为 ${validRemoteRate}`,
+        tone: "gold"
+      });
+    } else if (validLocalScore !== validRemoteRate) {
+      base.changes.push({
+        field: "score",
+        label: "评分",
+        fromText: validLocalScore !== null ? `${validLocalScore} 分` : "未评分",
+        toText: `${validRemoteRate} 分`,
+        tone: "ok"
+      });
+    } else {
+      base.unchangedLabels.push("评分");
+    }
+  } else if (validLocalScore !== null) {
+    base.protections.push({ label: `云端未评 · 本地原评分 ${validLocalScore} 分保留不变`, tone: "ok" });
+  } else {
+    base.unchangedLabels.push("评分");
+  }
+
+  base.protections.push({
+    label: entry.localReviewCount > 0 ? `正文与 ${entry.localReviewCount} 条手札完全保留` : "Markdown 正文与手札完全保留",
+    tone: "ok"
+  });
+
+  base.isNoOp = base.changes.length === 0;
+  return base;
+}
+
+/**
+ * 纯函数：汇总本次已选同步操作的总影响，用于弹窗底栏实时摘要。
+ */
+function summarizeSelectedSyncPlan(entries = [], decisions = new Map(), commentOptIn = new Map(), opts = {}) {
+  const out = {
+    pushCount: 0,
+    pullCount: 0,
+    total: 0,
+    createRemoteCount: 0,
+    createLocalCount: 0,
+    stateChangeCount: 0,
+    epChangeCount: 0,
+    scoreChangeCount: 0,
+    commentPushCount: 0,
+    warningCount: 0,
+    noOpCount: 0,
+    summaryText: ""
+  };
+  const getMapVal = (m, k) => (m instanceof Map ? m.get(k) : m && typeof m === "object" ? m[k] : undefined);
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    if (!entry) continue;
+    const dec = getMapVal(decisions, entry.subjectId) || "keep";
+    if (dec !== "push" && dec !== "pull") continue;
+    const prev = computeSyncActionPreview(entry, dec, {
+      protectLocalDecimalScore: opts.protectLocalDecimalScore !== false,
+      includeComment: Boolean(getMapVal(commentOptIn, entry.subjectId))
+    });
+    if (dec === "push") {
+      out.pushCount += 1;
+      if (prev.createsTarget) out.createRemoteCount += 1;
+    } else {
+      out.pullCount += 1;
+      if (prev.createsTarget) out.createLocalCount += 1;
+    }
+    for (const c of prev.changes) {
+      if (c.field === "state") out.stateChangeCount += 1;
+      else if (c.field === "ep") out.epChangeCount += 1;
+      else if (c.field === "score") out.scoreChangeCount += 1;
+      else if (c.field === "comment" && dec === "push") out.commentPushCount += 1;
+    }
+    if (prev.warnings.length > 0) out.warningCount += prev.warnings.length;
+    if (prev.isNoOp) out.noOpCount += 1;
+  }
+  out.total = out.pushCount + out.pullCount;
+  if (out.total === 0) {
+    out.summaryText = "";
+    return out;
+  }
+
+  const parts = [];
+  if (out.pushCount > 0) {
+    const sub = [];
+    if (out.createRemoteCount > 0) sub.push(`新建收藏 ${out.createRemoteCount}`);
+    if (out.epChangeCount > 0) sub.push(`进度 ${out.epChangeCount}`);
+    if (out.scoreChangeCount > 0) sub.push(`评分 ${out.scoreChangeCount}`);
+    if (out.commentPushCount > 0) sub.push(`含短评 ${out.commentPushCount}`);
+    parts.push(`推上云 ${out.pushCount} 部${sub.length ? `（${sub.join(" · ")}）` : ""}`);
+  }
+  if (out.pullCount > 0) {
+    parts.push(
+      `拉回本地 ${out.pullCount} 部${out.createLocalCount > 0 ? `（含新建笔记 ${out.createLocalCount}）` : ""}`
+    );
+  }
+  out.summaryText = `本次将执行 ${out.total} 部：${parts.join("，")}`;
+  return out;
+}
+
 /* ==================== 「双栏校书对账台」样式与弹窗 ==================== */
 
 const SYNC_MODAL_CSS = String.raw`
@@ -1396,12 +1842,20 @@ const SYNC_MODAL_CSS = String.raw`
   flex-direction: column;
   gap: 10px;
   flex: 0 0 auto;
+  max-height: min(44vh, 380px);
+  overflow-y: auto;
 }
 .bm11-sync-guide-head{
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px 10px;
+  flex-wrap: wrap;
+}
+.bm11-sync-guide-btns{
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   flex-wrap: wrap;
 }
 .bm11-sync-guide-title{
@@ -1414,10 +1868,75 @@ const SYNC_MODAL_CSS = String.raw`
   padding-left: 18px;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
   font-size: 12.2px;
   line-height: 1.55;
   color: var(--bm7-ink-2);
+}
+.bm11-sync-guide-cf-tip{
+  margin-top: 4px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--bm7-accent) 24%, var(--bm7-line));
+  background: var(--bm7-surface);
+  color: var(--bm7-ink-2);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.bm11-sync-scope-box{
+  margin-top: 6px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--bm7-ok) 32%, var(--bm7-line));
+  background: color-mix(in srgb, var(--bm7-ok) 6%, var(--bm7-surface));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.bm11-sync-scope-title{
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--bm7-ink);
+}
+.bm11-sync-scope-chips{
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.bm11-sync-scope-chip{
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 7px;
+  background: var(--bm7-surface);
+  border: 1px solid color-mix(in srgb, var(--bm7-ok) 36%, var(--bm7-line));
+  font-size: 12px;
+  color: var(--bm7-ink);
+  font-weight: 650;
+}
+.bm11-sync-scope-chip svg{
+  color: var(--bm7-ok);
+  flex-shrink: 0;
+}
+.bm11-sync-scope-code{
+  font-family: var(--font-monospace, monospace);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--bm7-ink-2);
+}
+.bm11-sync-scope-note{
+  font-size: 12px;
+  color: var(--bm7-ink-2);
+  line-height: 1.48;
+}
+.bm11-sync-banner.is-err{
+  border-color: color-mix(in srgb, var(--bm7-live) 48%, var(--bm7-line));
+  background: color-mix(in srgb, var(--bm7-live) 9%, var(--bm7-surface));
+  color: var(--bm7-ink);
+}
+.bm11-sync-banner.is-err svg{
+  color: var(--bm7-live);
 }
 .bm11-sync-guide-form{
   display: flex;
@@ -1525,6 +2044,180 @@ const SYNC_MODAL_CSS = String.raw`
   flex-direction: column;
   gap: 6px;
   min-width: 0;
+  transition: border-color .16s ease, background .16s ease, opacity .16s ease;
+}
+.bm11-sync-side.is-source-side{
+  opacity: .84;
+}
+.bm11-sync-side.is-target-push{
+  border-color: color-mix(in srgb, var(--bm7-accent) 56%, var(--bm7-line));
+  background: color-mix(in srgb, var(--bm7-accent) 6%, var(--bm7-surface));
+}
+.bm11-sync-side.is-target-pull{
+  border-color: color-mix(in srgb, var(--bm7-ok) 56%, var(--bm7-line));
+  background: color-mix(in srgb, var(--bm7-ok) 6%, var(--bm7-surface));
+}
+.bm11-sync-role-tag{
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 680;
+  background: var(--bm7-surface);
+  border: 1px solid var(--bm7-line);
+  color: var(--bm7-ink-2);
+  white-space: nowrap;
+}
+.bm11-sync-role-tag.is-push{
+  background: color-mix(in srgb, var(--bm7-accent) 14%, var(--bm7-surface));
+  border-color: color-mix(in srgb, var(--bm7-accent) 42%, var(--bm7-line));
+  color: var(--bm7-accent);
+}
+.bm11-sync-role-tag.is-pull{
+  background: color-mix(in srgb, var(--bm7-ok) 14%, var(--bm7-surface));
+  border-color: color-mix(in srgb, var(--bm7-ok) 42%, var(--bm7-line));
+  color: var(--bm7-ok);
+}
+.bm11-sync-preview{
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--bm7-accent) 34%, var(--bm7-line));
+  background: color-mix(in srgb, var(--bm7-accent) 5%, var(--bm7-surface-2));
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  animation: bm7-fade-in .16s ease;
+}
+.bm11-sync-preview.is-pull{
+  border-color: color-mix(in srgb, var(--bm7-ok) 36%, var(--bm7-line));
+  background: color-mix(in srgb, var(--bm7-ok) 5%, var(--bm7-surface-2));
+}
+.bm11-sync-preview-head{
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.bm11-sync-preview-title{
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 740;
+  color: var(--bm7-accent);
+}
+.bm11-sync-preview.is-pull .bm11-sync-preview-title{
+  color: var(--bm7-ok);
+}
+.bm11-sync-delta-chips{
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.bm11-sync-delta-chip{
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--bm7-line);
+  background: var(--bm7-surface);
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--bm7-ink);
+  font-variant-numeric: tabular-nums;
+}
+.bm11-sync-delta-chip.is-accent{
+  border-color: color-mix(in srgb, var(--bm7-accent) 44%, var(--bm7-line));
+}
+.bm11-sync-delta-chip.is-ok{
+  border-color: color-mix(in srgb, var(--bm7-ok) 44%, var(--bm7-line));
+}
+.bm11-sync-delta-chip.is-warn{
+  border-color: color-mix(in srgb, var(--bm7-gold) 58%, var(--bm7-line));
+  background: color-mix(in srgb, var(--bm7-gold) 10%, var(--bm7-surface));
+}
+.bm11-sync-delta-field{
+  font-weight: 700;
+  color: var(--bm7-ink-2);
+}
+.bm11-sync-delta-from{
+  color: var(--bm7-ink-3);
+  text-decoration: line-through;
+  text-decoration-thickness: 1px;
+}
+.bm11-sync-delta-arrow{
+  color: var(--bm7-ink-3);
+  font-weight: 700;
+}
+.bm11-sync-delta-to{
+  font-weight: 750;
+  color: var(--bm7-ink);
+}
+.bm11-sync-delta-note{
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 660;
+  background: color-mix(in srgb, var(--bm7-accent) 13%, var(--bm7-surface));
+  color: var(--bm7-accent);
+}
+.bm11-sync-delta-chip.is-ok .bm11-sync-delta-note{
+  background: color-mix(in srgb, var(--bm7-ok) 14%, var(--bm7-surface));
+  color: var(--bm7-ok);
+}
+.bm11-sync-delta-chip.is-warn .bm11-sync-delta-note{
+  background: color-mix(in srgb, var(--bm7-gold) 18%, var(--bm7-surface));
+  color: var(--bm7-gold);
+}
+.bm11-sync-preview-meta{
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  font-size: 12px;
+  color: var(--bm7-ink-2);
+}
+.bm11-sync-prot-tag{
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 620;
+  color: var(--bm7-ok);
+}
+.bm11-sync-prot-tag.is-gold{
+  color: var(--bm7-gold);
+}
+.bm11-sync-unchanged-note{
+  font-size: 12px;
+  color: var(--bm7-ink-3);
+}
+.bm11-sync-footer-note{
+  font-size: 12px;
+  color: var(--bm7-ink-2);
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex: 1 1 280px;
+  min-width: 0;
+}
+.bm11-sync-footer-warn{
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 680;
+  background: color-mix(in srgb, var(--bm7-gold) 16%, var(--bm7-surface));
+  border: 1px solid color-mix(in srgb, var(--bm7-gold) 44%, var(--bm7-line));
+  color: var(--bm7-gold);
 }
 .bm11-sync-side-label{
   font-size: 12px;
@@ -1670,8 +2363,18 @@ const SYNC_MODAL_CSS = String.raw`
     border-radius: 14px !important;
   }
   .bm11-sync-header{
-    padding: 12px 40px 10px 14px;
-    gap: 7px;
+    padding: 10px 38px 8px 12px;
+    gap: 6px;
+  }
+  .bm11-sync-banner{
+    margin: 8px 12px 0;
+    padding: 7px 10px;
+    gap: 6px;
+    font-size: 12px;
+  }
+  .bm11-sync-guide-card{
+    margin: 8px 12px 0;
+    padding: 10px 12px;
   }
   .bm11-sync-body{
     padding: 10px 12px 14px;
@@ -1743,6 +2446,9 @@ function openBangumiSyncReconcileModal(plugin, opts = {}) {
       this.loading = true;
       this.executing = false;
       this.errorText = "";
+      this.errorAuthFailure = false;
+      this.lastActionError = "";
+      this.lastActionAuthFailure = false;
       this.filterKey = opts.initialFilter || "all_diff"; // "all_diff" | "progress_state" | "score" | "only_one" | "aligned"
       this.searchQuery = "";
       this.showLockedInAll = true;
@@ -1758,6 +2464,8 @@ function openBangumiSyncReconcileModal(plugin, opts = {}) {
       };
       this.decisions = new Map(); // subjectId -> "keep" | "push" | "pull"
       this.commentOptIn = new Map(); // subjectId -> boolean
+      this.rowEls = new Map(); // subjectId -> row DOM element（供局部零跳滚刷新）
+      this.footerHost = null;
       this.guideExpanded = Boolean(opts.openGuide);
       this.tokenDraft = "";
       this.verifyingToken = false;
@@ -1778,6 +2486,7 @@ function openBangumiSyncReconcileModal(plugin, opts = {}) {
     async loadData() {
       this.loading = true;
       this.errorText = "";
+      this.errorAuthFailure = false;
       this.render();
       try {
         const cfg = ensureBangumiSyncSettings(this.plugin);
@@ -1820,6 +2529,7 @@ function openBangumiSyncReconcileModal(plugin, opts = {}) {
         }
       } catch (err) {
         this.errorText = err?.message || "拉取云端书目失败";
+        this.errorAuthFailure = Boolean(err?.authFailure || err?.status === 401 || err?.status === 403);
       } finally {
         this.loading = false;
         this.render();
@@ -1827,7 +2537,7 @@ function openBangumiSyncReconcileModal(plugin, opts = {}) {
     }
 
     selectAllLocalAhead() {
-      const hasToken = hasConfiguredBangumiToken(this.plugin) || Boolean(this.opts.remoteCollectionsOverride);
+      const hasToken = hasConfiguredBangumiToken(this.plugin) || Boolean(this.opts.remoteCollectionsOverride) || Boolean(this.opts.allowPushPreview);
       if (!hasToken) {
         if (NoticeClass) new NoticeClass("推送至云端需要先配置并验证 Bangumi 个人令牌（PAT）");
         return;
@@ -1841,13 +2551,10 @@ function openBangumiSyncReconcileModal(plugin, opts = {}) {
     }
 
     getSelectedSummary() {
-      let pushCount = 0;
-      let pullCount = 0;
-      for (const [sid, act] of this.decisions.entries()) {
-        if (act === "push") pushCount += 1;
-        else if (act === "pull") pullCount += 1;
-      }
-      return { pushCount, pullCount, total: pushCount + pullCount };
+      const cfg = ensureBangumiSyncSettings(this.plugin);
+      return summarizeSelectedSyncPlan(this.entries, this.decisions, this.commentOptIn, {
+        protectLocalDecimalScore: cfg.protectLocalDecimalScore !== false
+      });
     }
 
     async executeSelectedSync() {
@@ -1855,15 +2562,23 @@ function openBangumiSyncReconcileModal(plugin, opts = {}) {
       if (sel.total === 0 || this.executing) return;
       const cfg = ensureBangumiSyncSettings(this.plugin);
       if (sel.pushCount > 0 && !cfg.accessToken) {
-        if (NoticeClass) new NoticeClass("包含推向云端的项目，请先在设置页配置 Bangumi 个人令牌（PAT）", 4200);
+        this.guideExpanded = true;
+        this.lastActionError = "包含推向云端的项目，请先按上方 3 步配置并验证 Bangumi 个人令牌（PAT）。";
+        this.lastActionAuthFailure = true;
+        if (NoticeClass) new NoticeClass(this.lastActionError, 4200);
+        this.render();
         return;
       }
 
       this.executing = true;
+      this.lastActionError = "";
+      this.lastActionAuthFailure = false;
       this.render();
       let pushedOk = 0;
       let pulledOk = 0;
       let failed = 0;
+      let firstFailureError = "";
+      let hadAuthFailure = false;
 
       try {
         for (const entry of this.entries) {
@@ -1890,6 +2605,11 @@ function openBangumiSyncReconcileModal(plugin, opts = {}) {
               pushedOk += 1;
             } else {
               failed += 1;
+              if (!firstFailureError && res?.error) firstFailureError = res.error;
+              if (res && (res.authFailure || res.status === 401 || res.status === 403)) {
+                hadAuthFailure = true;
+                break;
+              }
               if (res && res.retryable) {
                 enqueueBangumiAutoPush(this.plugin, local, patch);
               }
@@ -1900,6 +2620,7 @@ function openBangumiSyncReconcileModal(plugin, opts = {}) {
               pulledOk += 1;
             } else {
               failed += 1;
+              if (!firstFailureError && res?.error) firstFailureError = res.error;
             }
           }
         }
@@ -1914,13 +2635,22 @@ function openBangumiSyncReconcileModal(plugin, opts = {}) {
         if (typeof this.opts.onSynced === "function") {
           await this.opts.onSynced({ pushedOk, pulledOk, failed });
         }
+        if (failed > 0 && firstFailureError) {
+          this.lastActionError = firstFailureError;
+          this.lastActionAuthFailure = hadAuthFailure;
+          if (hadAuthFailure) this.guideExpanded = true;
+        }
         if (NoticeClass) {
           new NoticeClass(
-            `Bangumi 同步完成：写回云端 ${pushedOk} 部，拉回本地 ${pulledOk} 部${failed > 0 ? `，失败 ${failed} 部` : ""}`,
-            4200
+            hadAuthFailure && firstFailureError
+              ? firstFailureError
+              : `Bangumi 同步完成：写回云端 ${pushedOk} 部，拉回本地 ${pulledOk} 部${failed > 0 ? `，失败 ${failed} 部` : ""}`,
+            hadAuthFailure ? 5600 : 4200
           );
         }
-        await this.loadData();
+        if (!hadAuthFailure) {
+          await this.loadData();
+        }
       } finally {
         this.executing = false;
         this.render();
@@ -1951,11 +2681,11 @@ function openBangumiSyncReconcileModal(plugin, opts = {}) {
 
     render() {
       if (!this.shell) return;
+      const prevScrollTop = this.bodyHost ? this.bodyHost.scrollTop : 0;
       v07Core.clear(this.shell);
       const cfg = ensureBangumiSyncSettings(this.plugin);
       const hasToken = hasConfiguredBangumiToken(this.plugin);
       const canPush = hasToken || Boolean(this.opts.allowPushPreview);
-      const sel = this.getSelectedSummary();
 
       // 1. 顶部汇总栏
       const header = this.shell.createDiv("bm11-sync-header");
@@ -1970,6 +2700,17 @@ function openBangumiSyncReconcileModal(plugin, opts = {}) {
         const uPill = titleWrap.createSpan({ cls: "bm11-sync-pill is-ok" });
         uPill.appendChild(syncIcon("check", 12));
         uPill.createSpan({ text: `已连接 ${cfg.verifiedUser.nickname || cfg.verifiedUser.username} (@${cfg.verifiedUser.username})` });
+
+        const swapTokenPill = titleWrap.createSpan({
+          cls: "bm11-sync-pill is-toggle",
+          attr: { title: "点击展开令牌设置，更换或重验 Bangumi 个人令牌", "data-sync-action": "toggle-token-guide" }
+        });
+        swapTokenPill.appendChild(syncIcon("key", 12));
+        swapTokenPill.createSpan({ text: this.guideExpanded ? "收起令牌设置" : "更换令牌" });
+        swapTokenPill.onclick = () => {
+          this.guideExpanded = !this.guideExpanded;
+          this.render();
+        };
 
         const autoPill = titleWrap.createSpan({
           cls: `bm11-sync-pill is-toggle ${cfg.autoPushOnEdit ? "is-ok" : ""}`.trim(),
@@ -2083,7 +2824,38 @@ function openBangumiSyncReconcileModal(plugin, opts = {}) {
       refreshBtn.disabled = this.loading || this.executing;
       refreshBtn.onclick = () => this.loadData();
 
-      // 未配置个人令牌时提供可选的 3 步开启写回引导条（允许保持关闭、仅做只读对比）
+      // 执行推送报错诊断条（如 401 令牌失效或 403 漏勾 write:collection 权限）
+      if (this.lastActionError) {
+        const errBanner = this.shell.createDiv("bm11-sync-banner is-err");
+        errBanner.dataset.syncUi = "action-error-banner";
+        const errMsg = errBanner.createDiv("bm11-sync-banner-msg");
+        errMsg.appendChild(syncIcon("alert", 14));
+        errMsg.createSpan({ text: this.lastActionError });
+        const errBtns = errBanner.createDiv("bm11-sync-guide-btns");
+        if (this.lastActionAuthFailure && !this.guideExpanded) {
+          const fixBtn = errBtns.createEl("button", {
+            cls: "bm11-btn is-primary",
+            attr: { type: "button" },
+            text: "更新个人令牌"
+          });
+          fixBtn.onclick = () => {
+            this.guideExpanded = true;
+            this.render();
+          };
+        }
+        const dismissBtn = errBtns.createEl("button", {
+          cls: "bm11-btn is-ghost",
+          attr: { type: "button" },
+          text: "关闭提示"
+        });
+        dismissBtn.onclick = () => {
+          this.lastActionError = "";
+          this.lastActionAuthFailure = false;
+          this.render();
+        };
+      }
+
+      // 未配置个人令牌时提供可选的 3 步开启写回引导条；已配置令牌时若主动展开更换令牌也复用同一卡片
       if (!hasToken && this.errorText !== "NO_ACCOUNT") {
         const gBanner = this.shell.createDiv("bm11-sync-banner");
         const gMsg = gBanner.createDiv("bm11-sync-banner-msg");
@@ -2103,6 +2875,8 @@ function openBangumiSyncReconcileModal(plugin, opts = {}) {
         if (this.guideExpanded) {
           this.renderWritebackGuideCard(this.shell);
         }
+      } else if (hasToken && this.guideExpanded && this.errorText !== "NO_ACCOUNT") {
+        this.renderWritebackGuideCard(this.shell);
       }
 
       // 待重试队列提示条（如有）
@@ -2128,16 +2902,38 @@ function openBangumiSyncReconcileModal(plugin, opts = {}) {
       // 2. 主体对照区
       this.bodyHost = this.shell.createDiv("bm11-sync-body");
       this.renderListBodyOnly();
+      if (prevScrollTop > 0 && this.bodyHost) {
+        this.bodyHost.scrollTop = prevScrollTop;
+      }
 
-      // 3. 底栏
-      const footer = this.shell.createDiv("bm11-sync-footer");
-      const note = footer.createDiv("bm11-sync-footer-note");
-      note.appendChild(syncIcon("shield", 14));
-      note.createSpan({
-        text: "拉回本地仅更新状态、集数与评分，100% 保护本地 Markdown 正文与所有观片手札。"
-      });
+      // 3. 底栏（实时汇总本次同步真实变更影响）
+      this.footerHost = this.shell.createDiv("bm11-sync-footer");
+      this.renderFooterOnly();
+    }
 
-      const footActs = footer.createDiv("bm11-sync-footer-acts");
+    renderFooterOnly() {
+      if (!this.footerHost) return;
+      v07Core.clear(this.footerHost);
+      const sel = this.getSelectedSummary();
+
+      const note = this.footerHost.createDiv("bm11-sync-footer-note");
+      note.dataset.syncUi = "footer-summary";
+      if (sel.total > 0 && sel.summaryText) {
+        note.appendChild(syncIcon("swap", 14));
+        note.createSpan({ text: sel.summaryText });
+        if (sel.warningCount > 0) {
+          const warnPill = note.createSpan({ cls: "bm11-sync-footer-warn" });
+          warnPill.appendChild(syncIcon("alert", 12));
+          warnPill.createSpan({ text: `含 ${sel.warningCount} 处回退或替换，请留意上方橙色提醒` });
+        }
+      } else {
+        note.appendChild(syncIcon("shield", 14));
+        note.createSpan({
+          text: "拉回本地仅更新状态、集数与评分，100% 保护本地 Markdown 正文与所有观片手札。"
+        });
+      }
+
+      const footActs = this.footerHost.createDiv("bm11-sync-footer-acts");
       if (sel.total > 0) {
         const resetBtn = footActs.createEl("button", {
           cls: "bm11-btn is-ghost",
@@ -2153,7 +2949,7 @@ function openBangumiSyncReconcileModal(plugin, opts = {}) {
 
       const execBtn = footActs.createEl("button", {
         cls: "bm11-btn is-primary",
-        attr: { type: "button" }
+        attr: { type: "button", "data-sync-action": "execute" }
       });
       execBtn.appendChild(syncIcon("swap", 14));
       execBtn.createSpan({
@@ -2174,22 +2970,66 @@ function openBangumiSyncReconcileModal(plugin, opts = {}) {
       const head = card.createDiv("bm11-sync-guide-head");
       head.createSpan({
         cls: "bm11-sync-guide-title",
-        text: "3 步开启「Obsidian 写回 Bangumi 账号」（完全可选，不开启则保持纯本地）"
+        text: cfg.accessToken
+          ? "更新或更换 Bangumi 个人令牌（仅需最小 3 项权限）"
+          : "3 步开启「Obsidian 写回 Bangumi 账号」（完全可选，不开启则保持纯本地）"
       });
-      const openTokenBtn = head.createEl("button", {
+      const headBtns = head.createDiv("bm11-sync-guide-btns");
+      const openTokenBtn = headBtns.createEl("button", {
         cls: "bm11-btn",
         attr: { type: "button" },
-        text: "第 1 步：前往 Bangumi 生成个人令牌 ↗"
+        text: "第 1 步：用系统浏览器打开令牌页 ↗"
       });
       openTokenBtn.onclick = () => {
-        try {
-          window.open(BGM_TOKEN_GENERATE_URL, "_blank", "noopener,noreferrer");
-        } catch (_) {}
+        openExternalUrlInSystemBrowser(BGM_TOKEN_GENERATE_URL);
+      };
+      const copyUrlBtn = headBtns.createEl("button", {
+        cls: "bm11-btn",
+        attr: { type: "button", title: BGM_TOKEN_GENERATE_URL }
+      });
+      copyUrlBtn.appendChild(syncIcon("copy", 13));
+      const copyLabel = copyUrlBtn.createSpan({ text: "复制令牌页网址" });
+      copyUrlBtn.onclick = async () => {
+        await copyUrlToClipboard(BGM_TOKEN_GENERATE_URL);
+        copyLabel.textContent = "已复制";
+        if (NoticeClass) {
+          new NoticeClass("已复制网址，可直接粘贴到你平时已登录 Bangumi 的浏览器地址栏打开", 4200);
+        }
+        window.setTimeout(() => {
+          if (copyLabel.isConnected) copyLabel.textContent = "复制令牌页网址";
+        }, 1800);
       };
 
       const ol = card.createEl("ol", { cls: "bm11-sync-guide-steps" });
-      ol.createEl("li", {
-        text: "点击右上角按钮登录你的 Bangumi 账号，随意填写令牌名称（如 Obsidian）并选择有效期，点生成后复制令牌字符串。"
+      const step1 = ol.createEl("li");
+      step1.createSpan({
+        text: "点击上方按钮用系统默认浏览器打开令牌页并登录你的 Bangumi 账号，点击新建令牌，填写名称（如 Obsidian）并选择有效期，按下方最小清单勾选 3 项权限后点 Submit 生成并复制令牌。"
+      });
+
+      const scopeBox = step1.createDiv("bm11-sync-scope-box");
+      scopeBox.dataset.syncUi = "scope-checklist";
+      scopeBox.createDiv({
+        cls: "bm11-sync-scope-title",
+        text: "权限范围勾选清单（页面默认全部未勾，只需勾选以下 3 项即可）："
+      });
+      const scopeChips = scopeBox.createDiv("bm11-sync-scope-chips");
+      for (const sc of BGM_TOKEN_REQUIRED_SCOPES) {
+        const chip = scopeChips.createSpan({
+          cls: "bm11-sync-scope-chip",
+          attr: { title: sc.reason }
+        });
+        chip.appendChild(syncIcon("check", 12));
+        chip.createSpan({ text: sc.label });
+        chip.createSpan({ cls: "bm11-sync-scope-code", text: sc.scope });
+      }
+      scopeBox.createDiv({
+        cls: "bm11-sync-scope-note",
+        text: "其余 11 项（目录、讨论发帖回帖、维基数据与编辑、黑名单/关注拉黑、通知、修改账号设置）保持不勾选即可，本插件绝不会动这些权限。"
+      });
+
+      step1.createDiv({
+        cls: "bm11-sync-guide-cf-tip",
+        text: "若网页内的 Cloudflare 验证框提示失败（或报 turnstileToken 错误），请直接在你平时已登录 bgm.tv 的常用浏览器中粘贴网址打开；若开启了网络代理导致验证拦截，将该网页临时切回国内直连或常规节点刷新一次即可正常登录生成。"
       });
       ol.createEl("li", {
         text: "把令牌粘贴到下方输入框，点击「验证并连接」。连接后可逐条核对并推送观看状态、看到第几话与评分（本地小数评分受保护不被抹平，笔记正文和长篇手札不会外传）。"
@@ -2219,8 +3059,12 @@ function openBangumiSyncReconcileModal(plugin, opts = {}) {
       });
       verifyBtn.disabled = this.verifyingToken;
       verifyBtn.onclick = async () => {
-        const rawVal = String(inp.value || "").trim();
-        if (!rawVal) {
+        const cleanVal = sanitizeBangumiTokenInput(inp.value);
+        if (cleanVal !== inp.value) {
+          inp.value = cleanVal;
+          this.tokenDraft = cleanVal;
+        }
+        if (!cleanVal) {
           if (NoticeClass) new NoticeClass("请先粘贴从 Bangumi 生成的个人令牌");
           return;
         }
@@ -2228,10 +3072,12 @@ function openBangumiSyncReconcileModal(plugin, opts = {}) {
         verifyBtn.disabled = true;
         verifyBtn.textContent = "验证中…";
         try {
-          const res = await verifyBangumiAccessToken(this.plugin, rawVal);
+          const res = await verifyBangumiAccessToken(this.plugin, cleanVal);
           if (res.ok && res.user) {
             this.tokenDraft = "";
             this.guideExpanded = false;
+            this.lastActionError = "";
+            this.lastActionAuthFailure = false;
             if (NoticeClass) {
               new NoticeClass(
                 `已连接 Bangumi 账号：${res.user.nickname || res.user.username}（现在可将本地进度与评分写回云端）`,
@@ -2242,8 +3088,10 @@ function openBangumiSyncReconcileModal(plugin, opts = {}) {
               this.plugin.refreshOpenDashboardViews().catch(() => {});
             }
             await this.loadData();
-          } else if (NoticeClass) {
-            new NoticeClass(res.error || "个人令牌验证失败，请核对是否复制完整", 4500);
+          } else {
+            this.lastActionError = res.error || "个人令牌验证失败，请核对是否复制完整";
+            this.lastActionAuthFailure = Boolean(res.authFailure || res.status === 401 || res.status === 403);
+            if (NoticeClass) new NoticeClass(this.lastActionError, 5200);
           }
         } finally {
           this.verifyingToken = false;
@@ -2265,11 +3113,259 @@ function openBangumiSyncReconcileModal(plugin, opts = {}) {
       });
     }
 
+    renderSingleRowContent(row, entry) {
+      if (!row || !entry) return;
+      v07Core.clear(row);
+      const cfg = ensureBangumiSyncSettings(this.plugin);
+      const hasToken = hasConfiguredBangumiToken(this.plugin);
+      const canPush = hasToken || Boolean(this.opts.allowPushPreview);
+      const dec = this.decisions.get(entry.subjectId) || "keep";
+      const preview = computeSyncActionPreview(entry, dec, {
+        protectLocalDecimalScore: cfg.protectLocalDecimalScore !== false,
+        includeComment: Boolean(this.commentOptIn.get(entry.subjectId))
+      });
+
+      row.className = `bm11-sync-row ${dec === "push" ? "is-selected-push" : dec === "pull" ? "is-selected-pull" : ""}`.trim();
+      row.dataset.subjectId = entry.subjectId;
+      row.dataset.decision = dec;
+
+      // 行抬头：番名 + 差异/护锁徽标
+      const rHead = row.createDiv("bm11-sync-row-head");
+      rHead.createDiv({ cls: "bm11-sync-row-title", text: `《${entry.title}》` });
+
+      const badges = rHead.createDiv("bm11-sync-row-badges");
+      if (entry.presence === "local_only") {
+        badges.createSpan({ cls: "bm11-sync-pill", text: "仅本地有档" });
+      } else if (entry.presence === "remote_only") {
+        badges.createSpan({ cls: "bm11-sync-pill", text: "仅云端有档" });
+      }
+      if (entry.scoreDecimalLocked) {
+        const lp = badges.createSpan({ cls: "bm11-sync-pill is-gold" });
+        lp.appendChild(syncIcon("shield", 12));
+        lp.createSpan({ text: entry.scoreLockLabel });
+      }
+      if (!entry.hasDiff && entry.scoreDecimalLocked) {
+        const ap = badges.createSpan({ cls: "bm11-sync-pill is-ok" });
+        ap.appendChild(syncIcon("check", 12));
+        ap.createSpan({ text: "已对齐" });
+      }
+
+      // 双栏 + 中轴三态
+      const grid = row.createDiv("bm11-sync-grid");
+
+      // 左栏：本地馆藏
+      const leftCls =
+        dec === "push"
+          ? "bm11-sync-side is-source-side"
+          : dec === "pull"
+          ? "bm11-sync-side is-target-pull"
+          : "bm11-sync-side";
+      const leftBox = grid.createDiv(leftCls);
+      const leftLabel = leftBox.createDiv("bm11-sync-side-label");
+      leftLabel.createSpan({ text: "本地馆藏" });
+      if (dec === "push") {
+        leftLabel.createSpan({ cls: "bm11-sync-role-tag", text: "来源" });
+      } else if (dec === "pull") {
+        leftLabel.createSpan({ cls: "bm11-sync-role-tag is-pull", text: entry.localItem ? "← 即将更新" : "← 即将新建" });
+      } else if (entry.localReviewCount > 0) {
+        leftLabel.createSpan({
+          attr: { style: "color:var(--bm7-ok);font-weight:600;" },
+          text: `手札 ${entry.localReviewCount} 条受保护`
+        });
+      }
+
+      if (entry.localItem) {
+        const lkv = leftBox.createDiv("bm11-sync-kv-line");
+        lkv.createSpan({
+          cls: `bm11-sync-kv-tag ${entry.stateDiff ? "is-diff" : ""}`,
+          text: entry.localItem.state || "未设置"
+        });
+        const lTotal = entry.localItem.totalEpisodes ? `/${entry.localItem.totalEpisodes}` : "";
+        lkv.createSpan({
+          cls: `bm11-sync-kv-tag ${entry.epDiff ? "is-diff" : ""}`,
+          text: `第 ${Number(entry.localItem.watchedEpisodes) || 0}${lTotal} 话`
+        });
+        const lScoreText =
+          entry.localItem.personalScore !== null &&
+          entry.localItem.personalScore !== undefined &&
+          Number(entry.localItem.personalScore) > 0
+            ? `评分 ${entry.localItem.personalScore}`
+            : "未评分";
+        lkv.createSpan({
+          cls: `bm11-sync-kv-tag ${entry.scoreDiff ? "is-diff" : ""}`,
+          text: lScoreText
+        });
+        if (entry.localShortComment) {
+          leftBox.createDiv({
+            cls: "bm11-sync-side-note",
+            text: `本地短评摘录：「${entry.localShortComment.slice(0, 66)}${entry.localShortComment.length > 66 ? "…" : ""}」`
+          });
+        } else {
+          leftBox.createDiv({
+            cls: "bm11-sync-side-note",
+            text: "拉回同步时不会修改笔记正文与剧集手札。"
+          });
+        }
+      } else {
+        leftBox.createDiv({
+          cls: "bm11-sync-side-note",
+          text: "本地笔记库尚未收录这部作品；选择「拉回本地」将自动建档。"
+        });
+      }
+
+      // 中轴：三态单选（局部原位刷新，绝不重置列表滚动位置）
+      const midBox = grid.createDiv("bm11-sync-mid");
+      const tri = midBox.createDiv("bm11-sync-tri");
+
+      const mkTriBtn = (val, label, iconName, clsExtra, disabled, tip) => {
+        const b = tri.createEl("button", {
+          cls: `bm11-tri-btn ${clsExtra} ${dec === val ? "is-active" : ""}`,
+          attr: { type: "button", title: tip || label, "data-tri-val": val }
+        });
+        if (iconName) b.appendChild(syncIcon(iconName, 12));
+        b.createSpan({ text: label });
+        b.disabled = Boolean(disabled) || this.executing;
+        b.onclick = () => {
+          this.decisions.set(entry.subjectId, val);
+          this.renderSingleRowContent(row, entry);
+          this.renderFooterOnly();
+        };
+        return b;
+      };
+
+      mkTriBtn(
+        "push",
+        "推向云端",
+        "arrowUp",
+        "is-push",
+        !entry.localItem || !canPush,
+        !canPush ? "需要配置 Bangumi 个人令牌（PAT）后方可推向云端" : "以本地馆藏状态、集数与评分更新 Bangumi 云端"
+      );
+      mkTriBtn("keep", "保持现状", "", "", false, "跳过此条目，不做改动");
+      mkTriBtn(
+        "pull",
+        "拉回本地",
+        "arrowDown",
+        "is-pull",
+        !entry.remoteItem,
+        "将云端状态、集数与整数分安全同步回本地（受小数精度锁与手札保护）"
+      );
+
+      if (dec === "push" && entry.localShortComment) {
+        const chkLabel = midBox.createEl("label", { cls: "bm11-sync-comment-opt" });
+        const chk = chkLabel.createEl("input", { type: "checkbox" });
+        chk.checked = Boolean(this.commentOptIn.get(entry.subjectId));
+        chk.onchange = () => {
+          this.commentOptIn.set(entry.subjectId, chk.checked);
+          this.renderSingleRowContent(row, entry);
+          this.renderFooterOnly();
+        };
+        chkLabel.createSpan({ text: "一并推送这条短评至云端" });
+      }
+
+      // 右栏：Bangumi 云端
+      const rightCls =
+        dec === "pull"
+          ? "bm11-sync-side is-source-side"
+          : dec === "push"
+          ? "bm11-sync-side is-target-push"
+          : "bm11-sync-side";
+      const rightBox = grid.createDiv(rightCls);
+      const rightLabel = rightBox.createDiv("bm11-sync-side-label");
+      rightLabel.createSpan({ text: "Bangumi 云端" });
+      if (dec === "pull") {
+        rightLabel.createSpan({ cls: "bm11-sync-role-tag", text: "来源" });
+      } else if (dec === "push") {
+        rightLabel.createSpan({ cls: "bm11-sync-role-tag is-push", text: entry.remoteItem ? "→ 即将写入" : "→ 新建收藏" });
+      } else {
+        rightLabel.createSpan({
+          attr: { style: "color:var(--bm7-ink-3);" },
+          text: `#${entry.subjectId}`
+        });
+      }
+
+      if (entry.remoteItem) {
+        const rkv = rightBox.createDiv("bm11-sync-kv-line");
+        rkv.createSpan({
+          cls: `bm11-sync-kv-tag ${entry.stateDiff ? "is-diff" : ""}`,
+          text: entry.remoteItem.remoteState || "未分类"
+        });
+        const rTotal = entry.remoteItem.totalEpisodes ? `/${entry.remoteItem.totalEpisodes}` : "";
+        rkv.createSpan({
+          cls: `bm11-sync-kv-tag ${entry.epDiff ? "is-diff" : ""}`,
+          text: `第 ${entry.remoteItem.epStatus}${rTotal} 话`
+        });
+        rkv.createSpan({
+          cls: `bm11-sync-kv-tag ${entry.scoreDiff ? "is-diff" : ""}`,
+          text: entry.remoteItem.rate > 0 ? `整数分 ${entry.remoteItem.rate}` : "未评分"
+        });
+        if (entry.remoteItem.comment) {
+          rightBox.createDiv({
+            cls: "bm11-sync-side-note",
+            text: `云端短评：「${entry.remoteItem.comment.slice(0, 66)}${entry.remoteItem.comment.length > 66 ? "…" : ""}」`
+          });
+        } else {
+          rightBox.createDiv({
+            cls: "bm11-sync-side-note",
+            text: entry.remoteItem.updatedAt ? `云端更新时间：${entry.remoteItem.updatedAt.slice(0, 10)}` : "云端暂无公开短评"
+          });
+        }
+      } else {
+        rightBox.createDiv({
+          cls: "bm11-sync-side-note",
+          text: "Bangumi 账号尚未收藏此条目；推送时将自动先建档收藏再同步章节进度。"
+        });
+      }
+
+      // 原位变更落笔预演条（仅在选中「推向云端」或「拉回本地」时展开，直观看清每一项真实变化与保护范围）
+      if (dec === "push" || dec === "pull") {
+        const prevEl = row.createDiv(`bm11-sync-preview ${dec === "pull" ? "is-pull" : "is-push"}`);
+        prevEl.dataset.syncPreview = dec;
+        const pHead = prevEl.createDiv("bm11-sync-preview-head");
+        const pTitle = pHead.createDiv("bm11-sync-preview-title");
+        pTitle.appendChild(syncIcon(dec === "push" ? "arrowUp" : "arrowDown", 13));
+        pTitle.createSpan({ text: preview.modeLabel });
+
+        if (preview.isNoOp) {
+          pHead.createSpan({ cls: "bm11-sync-pill is-ok", text: "无需改动任何字段" });
+        }
+
+        if (preview.changes.length > 0) {
+          const chipsWrap = prevEl.createDiv("bm11-sync-delta-chips");
+          for (const ch of preview.changes) {
+            const chip = chipsWrap.createDiv(`bm11-sync-delta-chip is-${ch.tone || "accent"}`);
+            chip.dataset.deltaField = ch.field;
+            chip.createSpan({ cls: "bm11-sync-delta-field", text: ch.label });
+            chip.createSpan({ cls: "bm11-sync-delta-from", text: ch.fromText });
+            chip.createSpan({ cls: "bm11-sync-delta-arrow", text: "→" });
+            chip.createSpan({ cls: "bm11-sync-delta-to", text: ch.toText });
+            if (ch.noteBadge) {
+              chip.createSpan({ cls: "bm11-sync-delta-note", text: ch.noteBadge });
+            }
+          }
+        }
+
+        if (preview.protections.length > 0 || preview.unchangedLabels.length > 0) {
+          const metaRow = prevEl.createDiv("bm11-sync-preview-meta");
+          for (const prot of preview.protections) {
+            const pt = metaRow.createSpan({ cls: `bm11-sync-prot-tag ${prot.tone === "gold" ? "is-gold" : ""}`.trim() });
+            pt.appendChild(syncIcon(prot.tone === "gold" ? "shield" : "check", 12));
+            pt.createSpan({ text: prot.label });
+          }
+          if (preview.unchangedLabels.length > 0) {
+            metaRow.createSpan({
+              cls: "bm11-sync-unchanged-note",
+              text: `未变动保持原样：${preview.unchangedLabels.join(" · ")}`
+            });
+          }
+        }
+      }
+    }
+
     renderListBodyOnly() {
       if (!this.bodyHost) return;
       v07Core.clear(this.bodyHost);
-      const hasToken = hasConfiguredBangumiToken(this.plugin);
-      const canPush = hasToken || Boolean(this.opts.allowPushPreview);
+      this.rowEls.clear();
 
       if (this.loading) {
         const box = this.bodyHost.createDiv("bm11-sync-state-box");
@@ -2295,12 +3391,24 @@ function openBangumiSyncReconcileModal(plugin, opts = {}) {
         box.appendChild(syncIcon("alert", 26));
         box.createDiv({ cls: "bm11-sync-state-title", text: "无法加载 Bangumi 云端书目" });
         box.createDiv({ text: this.errorText });
-        const retryBtn = box.createEl("button", {
+        const actRow = box.createDiv("bm11-sync-guide-btns");
+        const retryBtn = actRow.createEl("button", {
           cls: "bm11-btn is-primary",
           attr: { type: "button" },
           text: "重新拉取云端书目"
         });
         retryBtn.onclick = () => this.loadData();
+        if (this.errorAuthFailure) {
+          const fixTokenBtn = actRow.createEl("button", {
+            cls: "bm11-btn",
+            attr: { type: "button" },
+            text: "重新配置个人令牌"
+          });
+          fixTokenBtn.onclick = () => {
+            this.guideExpanded = true;
+            this.render();
+          };
+        }
         return;
       }
 
@@ -2337,172 +3445,9 @@ function openBangumiSyncReconcileModal(plugin, opts = {}) {
       colHead.createSpan({ text: "Bangumi 云端记录" });
 
       for (const entry of visible.slice(0, 120)) {
-        const dec = this.decisions.get(entry.subjectId) || "keep";
-        const row = this.bodyHost.createDiv(
-          `bm11-sync-row ${dec === "push" ? "is-selected-push" : dec === "pull" ? "is-selected-pull" : ""}`
-        );
-
-        // 行抬头：番名 + 差异/护锁徽标
-        const rHead = row.createDiv("bm11-sync-row-head");
-        rHead.createDiv({ cls: "bm11-sync-row-title", text: `《${entry.title}》` });
-
-        const badges = rHead.createDiv("bm11-sync-row-badges");
-        if (entry.presence === "local_only") {
-          badges.createSpan({ cls: "bm11-sync-pill", text: "仅本地有档" });
-        } else if (entry.presence === "remote_only") {
-          badges.createSpan({ cls: "bm11-sync-pill", text: "仅云端有档" });
-        }
-        if (entry.scoreDecimalLocked) {
-          const lp = badges.createSpan({ cls: "bm11-sync-pill is-gold" });
-          lp.appendChild(syncIcon("shield", 12));
-          lp.createSpan({ text: entry.scoreLockLabel });
-        }
-        if (!entry.hasDiff && entry.scoreDecimalLocked) {
-          const ap = badges.createSpan({ cls: "bm11-sync-pill is-ok" });
-          ap.appendChild(syncIcon("check", 12));
-          ap.createSpan({ text: "已对齐" });
-        }
-
-        // 双栏 + 中轴三态
-        const grid = row.createDiv("bm11-sync-grid");
-
-        // 左栏：本地馆藏
-        const leftBox = grid.createDiv("bm11-sync-side");
-        const leftLabel = leftBox.createDiv("bm11-sync-side-label");
-        leftLabel.createSpan({ text: "本地馆藏" });
-        if (entry.localReviewCount > 0) {
-          leftLabel.createSpan({
-            attr: { style: "color:var(--bm7-ok);font-weight:600;" },
-            text: `手札 ${entry.localReviewCount} 条受保护`
-          });
-        }
-        if (entry.localItem) {
-          const lkv = leftBox.createDiv("bm11-sync-kv-line");
-          lkv.createSpan({
-            cls: `bm11-sync-kv-tag ${entry.stateDiff ? "is-diff" : ""}`,
-            text: entry.localItem.state || "未设置"
-          });
-          const lTotal = entry.localItem.totalEpisodes ? `/${entry.localItem.totalEpisodes}` : "";
-          lkv.createSpan({
-            cls: `bm11-sync-kv-tag ${entry.epDiff ? "is-diff" : ""}`,
-            text: `第 ${Number(entry.localItem.watchedEpisodes) || 0}${lTotal} 话`
-          });
-          const lScoreText =
-            entry.localItem.personalScore !== null &&
-            entry.localItem.personalScore !== undefined &&
-            Number(entry.localItem.personalScore) > 0
-              ? `评分 ${entry.localItem.personalScore}`
-              : "未评分";
-          lkv.createSpan({
-            cls: `bm11-sync-kv-tag ${entry.scoreDiff ? "is-diff" : ""}`,
-            text: lScoreText
-          });
-          if (entry.localShortComment) {
-            leftBox.createDiv({
-              cls: "bm11-sync-side-note",
-              text: `本地短评摘录：「${entry.localShortComment.slice(0, 66)}${entry.localShortComment.length > 66 ? "…" : ""}」`
-            });
-          } else {
-            leftBox.createDiv({
-              cls: "bm11-sync-side-note",
-              text: "拉回同步时不会修改笔记正文与剧集手札。"
-            });
-          }
-        } else {
-          leftBox.createDiv({
-            cls: "bm11-sync-side-note",
-            text: "本地笔记库尚未收录这部作品；选择「拉回本地」将自动建档。"
-          });
-        }
-
-        // 中轴：三态单选
-        const midBox = grid.createDiv("bm11-sync-mid");
-        const tri = midBox.createDiv("bm11-sync-tri");
-
-        const mkTriBtn = (val, label, iconName, clsExtra, disabled, tip) => {
-          const b = tri.createEl("button", {
-            cls: `bm11-tri-btn ${clsExtra} ${dec === val ? "is-active" : ""}`,
-            attr: { type: "button", title: tip || label }
-          });
-          if (iconName) b.appendChild(syncIcon(iconName, 12));
-          b.createSpan({ text: label });
-          b.disabled = Boolean(disabled) || this.executing;
-          b.onclick = () => {
-            this.decisions.set(entry.subjectId, val);
-            this.render();
-          };
-          return b;
-        };
-
-        mkTriBtn(
-          "push",
-          "推向云端",
-          "arrowUp",
-          "is-push",
-          !entry.localItem || !canPush,
-          !canPush ? "需要配置 Bangumi 个人令牌（PAT）后方可推向云端" : "以本地馆藏状态、集数与评分更新 Bangumi 云端"
-        );
-        mkTriBtn("keep", "保持现状", "", "", false, "跳过此条目，不做改动");
-        mkTriBtn(
-          "pull",
-          "拉回本地",
-          "arrowDown",
-          "is-pull",
-          !entry.remoteItem,
-          "将云端状态、集数与整数分安全同步回本地（受小数精度锁与手札保护）"
-        );
-
-        if (dec === "push" && entry.localShortComment) {
-          const chkLabel = midBox.createEl("label", { cls: "bm11-sync-comment-opt" });
-          const chk = chkLabel.createEl("input", { type: "checkbox" });
-          chk.checked = Boolean(this.commentOptIn.get(entry.subjectId));
-          chk.onchange = () => {
-            this.commentOptIn.set(entry.subjectId, chk.checked);
-          };
-          chkLabel.createSpan({ text: "一并推送这条短评至云端" });
-        }
-
-        // 右栏：Bangumi 云端
-        const rightBox = grid.createDiv("bm11-sync-side");
-        const rightLabel = rightBox.createDiv("bm11-sync-side-label");
-        rightLabel.createSpan({ text: "Bangumi 云端" });
-        rightLabel.createSpan({
-          attr: { style: "color:var(--bm7-ink-3);" },
-          text: `#${entry.subjectId}`
-        });
-
-        if (entry.remoteItem) {
-          const rkv = rightBox.createDiv("bm11-sync-kv-line");
-          rkv.createSpan({
-            cls: `bm11-sync-kv-tag ${entry.stateDiff ? "is-diff" : ""}`,
-            text: entry.remoteItem.remoteState || "未分类"
-          });
-          const rTotal = entry.remoteItem.totalEpisodes ? `/${entry.remoteItem.totalEpisodes}` : "";
-          rkv.createSpan({
-            cls: `bm11-sync-kv-tag ${entry.epDiff ? "is-diff" : ""}`,
-            text: `第 ${entry.remoteItem.epStatus}${rTotal} 话`
-          });
-          rkv.createSpan({
-            cls: `bm11-sync-kv-tag ${entry.scoreDiff ? "is-diff" : ""}`,
-            text: entry.remoteItem.rate > 0 ? `整数分 ${entry.remoteItem.rate}` : "未评分"
-          });
-          if (entry.remoteItem.comment) {
-            rightBox.createDiv({
-              cls: "bm11-sync-side-note",
-              text: `云端短评：「${entry.remoteItem.comment.slice(0, 66)}${entry.remoteItem.comment.length > 66 ? "…" : ""}」`
-            });
-          } else {
-            rightBox.createDiv({
-              cls: "bm11-sync-side-note",
-              text: entry.remoteItem.updatedAt ? `云端更新时间：${entry.remoteItem.updatedAt.slice(0, 10)}` : "云端暂无公开短评"
-            });
-          }
-        } else {
-          rightBox.createDiv({
-            cls: "bm11-sync-side-note",
-            text: "Bangumi 账号尚未收藏此条目；推送时将自动先建档收藏再同步章节进度。"
-          });
-        }
+        const row = this.bodyHost.createDiv("bm11-sync-row");
+        this.rowEls.set(entry.subjectId, row);
+        this.renderSingleRowContent(row, entry);
       }
     }
   }
@@ -2514,6 +3459,7 @@ function openBangumiSyncReconcileModal(plugin, opts = {}) {
 
 module.exports = {
   BGM_TOKEN_GENERATE_URL,
+  BGM_TOKEN_REQUIRED_SCOPES,
   DEFAULT_BANGUMI_SYNC_SETTINGS,
   LOCAL_TO_BGM_TYPE,
   BGM_TYPE_TO_LOCAL,
@@ -2524,6 +3470,8 @@ module.exports = {
   toBangumiIntegerRate,
   isScoreProtectedByDecimalLock,
   extractLatestShortReviewText,
+  sanitizeBangumiTokenInput,
+  formatBangumiAuthError,
   verifyBangumiAccessToken,
   pushSubjectCollectionToBangumi,
   fetchSubjectMainEpisodes,
@@ -2536,5 +3484,7 @@ module.exports = {
   fetchBangumiUserCollections,
   buildBangumiReconcileEntries,
   applyRemoteEntryToLocal,
+  computeSyncActionPreview,
+  summarizeSelectedSyncPlan,
   openBangumiSyncReconcileModal
 };

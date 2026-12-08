@@ -1,4 +1,5 @@
 const { requestUrl, Notice } = require("obsidian");
+const { openExternalUrlInSystemBrowser } = require("./platform-env.js");
 const bangumiApi = require("./bangumi-api.js");
 const noteManager = require("./note-manager.js");
 
@@ -1894,7 +1895,7 @@ function renderSeasonalDiscoveryRadarDrawer(plugin, parentContainer, items, uiSt
         });
         bgmLinkBtn.onclick = (ev) => {
           ev.preventDefault();
-          window.open(`https://bgm.tv/subject/${sub.id}`, "_blank");
+          openExternalUrlInSystemBrowser(`https://bgm.tv/subject/${sub.id}`);
         };
       });
     };

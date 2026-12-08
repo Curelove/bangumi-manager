@@ -71,7 +71,47 @@ function isPhoneEnv() {
 }
 
 /**
- * 移动端安全唤起外部 App 协议链（按序尝试 schemeUrls；若页面未失焦/未切入后台则自动回落至网页版）
+ * 强制使用用户系统默认正式浏览器打开外部 http(s) 网页：
+ * - 桌面端（Electron）优先调用 electron.shell.openExternal，避免裸 window.open 弹出
+ *   无登录态的 Obsidian 内置 Electron 子窗（会导致 next.bgm.tv Cloudflare 验证失败）；
+ * - 移动端或 shell.openExternal 不可用时安全回落 window.open(..., "_blank", "noopener,noreferrer")。
+ */
+function openExternalUrlInSystemBrowser(rawUrl) {
+  const clean = String(rawUrl || "").trim().replace(/[\r\n\0]/g, "");
+  if (!clean) return false;
+  let parsed = null;
+  try {
+    parsed = new URL(clean);
+  } catch (_) {
+    return false;
+  }
+  if (!parsed || (parsed.protocol !== "http:" && parsed.protocol !== "https:")) {
+    return false;
+  }
+  const targetUrl = /\s/.test(clean) ? parsed.href : clean;
+
+  if (isDesktopNodeAvailable()) {
+    try {
+      const electron = tryRequireNode("electron");
+      if (electron && electron.shell && typeof electron.shell.openExternal === "function") {
+        const ret = electron.shell.openExternal(targetUrl);
+        if (ret && typeof ret.catch === "function") {
+          ret.catch(() => {});
+        }
+        return true;
+      }
+    } catch (_) {}
+  }
+
+  try {
+    if (typeof window !== "undefined" && typeof window.open === "function") {
+      window.open(targetUrl, "_blank", "noopener,noreferrer");
+      return true;
+    }
+  } catch (_) {}
+  return false;
+}
+
 /**
  * 移动端尝试通过标准 custom scheme 唤起外部 App，并采用「防系统授权弹窗冲突」的温和回退机制：
  * - 不在计时器到期时强行自动再触发浏览器/次级 Scheme（避免 OriginOS/MIUI/ColorOS/iOS 首次弹出
@@ -98,9 +138,7 @@ function openExternalSchemeWithFallback(schemeUrls, fallbackWebUrl = "", opts = 
 
   if (queue.length === 0) {
     if (webUrl) {
-      try {
-        window.open(webUrl, "_blank", "noopener,noreferrer");
-      } catch (_) {}
+      openExternalUrlInSystemBrowser(webUrl);
       if (onFallback) onFallback(webUrl, { autoOpenedWeb: true, remainingSchemes: [], primaryScheme: "" });
     }
     return;
@@ -173,9 +211,7 @@ function openExternalSchemeWithFallback(schemeUrls, fallbackWebUrl = "", opts = 
     const openWeb = () => {
       markLeftApp();
       if (webUrl) {
-        try {
-          window.open(webUrl, "_blank", "noopener,noreferrer");
-        } catch (_) {}
+        openExternalUrlInSystemBrowser(webUrl);
       }
     };
     const openNextScheme = (overrideScheme) => {
@@ -190,9 +226,7 @@ function openExternalSchemeWithFallback(schemeUrls, fallbackWebUrl = "", opts = 
     if (autoOpenFallbackWeb && webUrl) {
       cleanupListeners();
       settled = true;
-      try {
-        window.open(webUrl, "_blank", "noopener,noreferrer");
-      } catch (_) {}
+      openExternalUrlInSystemBrowser(webUrl);
       if (onFallback) {
         onFallback(webUrl, {
           autoOpenedWeb: true,
@@ -1272,6 +1306,7 @@ module.exports = {
   isAndroidEnv,
   isTabletEnv,
   isPhoneEnv,
+  openExternalUrlInSystemBrowser,
   openExternalSchemeWithFallback,
   isDesktopNodeAvailable,
   normalizeUnicodeNfc,

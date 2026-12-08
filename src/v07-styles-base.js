@@ -146,7 +146,6 @@ module.exports = String.raw`
   }
 }
 .bm7-root:not([data-bm7-theme="follow"]) .curator-desk-topbar,
-.bm7-root:not([data-bm7-theme="follow"]) .curator-workspace-mode-bar,
 .bm7-root:not([data-bm7-theme="follow"]) .curator-catalog-toolbar{
   background: var(--bm7-panel-bg) !important;
   border-color: var(--bm7-line) !important;
@@ -295,17 +294,22 @@ module.exports = String.raw`
 
 /* 微凹槽底轨 + 柔和投影悬浮胶囊（强力免疫 Obsidian 默认 button 灰框） */
 .bm7-root .bm7-seg{display:inline-flex;align-items:center;gap:3px;padding:3.5px;border-radius:11px;
-  background:color-mix(in srgb,var(--bm7-ink) 6.5%,transparent);box-shadow:inset 0 1px 2px rgb(0 0 0 / .05);max-width:100%;}
+  background:var(--bm7-seg-bg, color-mix(in srgb,var(--bm7-ink) 6.5%,transparent));box-shadow:inset 0 1px 2px rgb(0 0 0 / .06);max-width:100%;box-sizing:border-box;}
+.bm7-root .bm7-seg:not(.is-scroll){flex-wrap:wrap;}
 .bm7-root .bm7-seg.is-scroll{overflow-x:auto;scrollbar-width:none;}
 .bm7-root .bm7-seg.is-scroll::-webkit-scrollbar{display:none;}
-.bm7-root .bm7-seg-btn{display:inline-flex;align-items:center;justify-content:center;gap:5px;height:29px;padding:0 12px;
+.bm7-root .bm7-seg-btn{display:inline-flex;align-items:center;justify-content:center;gap:5px;height:29px;padding:0 12px;max-width:100%;
   border:none !important;border-radius:8px !important;background:transparent !important;color:var(--bm7-ink-2) !important;
   font-size:12.5px;font-weight:600;cursor:pointer;white-space:nowrap;box-shadow:none !important;flex-shrink:0;
   transition:background .16s ease,color .16s ease,box-shadow .16s ease;}
 .bm7-root .bm7-seg-btn:hover{color:var(--bm7-ink) !important;background:color-mix(in srgb,var(--bm7-surface) 42%,transparent) !important;}
-.bm7-root .bm7-seg-btn.is-active{background:var(--bm7-surface) !important;color:var(--bm7-ink) !important;
-  box-shadow:0 1px 2px rgb(0 0 0 / .08),0 3px 10px -4px rgb(0 0 0 / .20) !important;}
+.bm7-root .bm7-seg-btn.is-active{background:var(--bm7-seg-active-bg, var(--bm7-surface)) !important;color:var(--bm7-seg-active-ink, var(--bm7-ink)) !important;
+  box-shadow:var(--bm7-seg-active-shadow, 0 1px 2px rgb(0 0 0 / .08),0 3px 10px -4px rgb(0 0 0 / .20)) !important;}
 .bm7-root .bm7-seg.is-small .bm7-seg-btn{height:27px;padding:0 10px;font-size:12px;}
+@container bm7panel (max-width: 340px){
+  .bm7-root .bm7-seg:not(.is-scroll){gap:3px;padding:3px;}
+  .bm7-root .bm7-seg:not(.is-scroll) .bm7-seg-btn{height:26px;padding:0 8px;font-size:12px;}
+}
 .bm7-seg-count{font-size:12px;font-weight:650;color:var(--bm7-ink-3);font-variant-numeric:tabular-nums;}
 .bm7-seg-btn.is-active .bm7-seg-count{color:var(--bm7-accent);}
 
@@ -354,6 +358,10 @@ module.exports = String.raw`
   background:transparent !important;color:var(--bm7-ink) !important;font-size:13px;cursor:pointer;box-shadow:none !important;text-align:left;white-space:normal !important;}
 .bm7-root .bm7-menu-item:hover{background:var(--bm7-surface-3) !important;}
 .bm7-root .bm7-menu-item.is-danger{color:var(--bm7-live) !important;}
+.bm7-menu-item-label{flex:1 1 auto;min-width:0;}
+.bm7-menu-item-meta{flex:0 0 auto;font-size:11.5px;font-weight:600;padding:1px 7px;border-radius:999px;background:var(--bm7-surface-2);color:var(--bm7-ink-2);border:1px solid var(--bm7-line);white-space:nowrap;}
+.bm7-menu-item-meta.is-ok{background:color-mix(in srgb,var(--bm7-ok) 14%,var(--bm7-surface));border-color:color-mix(in srgb,var(--bm7-ok) 36%,var(--bm7-line));color:var(--bm7-ok);}
+.bm7-menu-divider{height:1px;margin:5px 6px;background:var(--bm7-line);opacity:0.85;}
 
 .bm7-empty{display:flex;flex-direction:column;align-items:flex-start;gap:10px;padding:18px 4px;color:var(--bm7-ink-3);font-size:12.5px;line-height:1.6;}
 .bm7-progress{display:block;height:4px;border-radius:999px;background:color-mix(in srgb,var(--bm7-ink) 10%,transparent);overflow:hidden;margin-top:6px;}

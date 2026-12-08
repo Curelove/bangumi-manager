@@ -1281,7 +1281,13 @@ function ensureGestureMemory(plugin) {
       ? plugin.settings.roxyGestureMemory
       : {};
   const now = Date.now();
-  const normalized = {
+  const target =
+    plugin.settings.roxyGestureMemory &&
+    typeof plugin.settings.roxyGestureMemory === "object" &&
+    !Array.isArray(plugin.settings.roxyGestureMemory)
+      ? plugin.settings.roxyGestureMemory
+      : (plugin.settings.roxyGestureMemory = {});
+  Object.assign(target, {
     firstSeenAt: Number(raw.firstSeenAt) > 0 ? Number(raw.firstSeenAt) : now,
     wandUseCount: Math.max(0, Number(raw.wandUseCount) || 0),
     firstWandUsedAt: Math.max(0, Number(raw.firstWandUsedAt) || 0),
@@ -1291,9 +1297,8 @@ function ensureGestureMemory(plugin) {
     wandHintDismissed: Boolean(raw.wandHintDismissed),
     pullUseCount: Math.max(0, Number(raw.pullUseCount) || 0),
     lastPullUsedAt: Math.max(0, Number(raw.lastPullUsedAt) || 0)
-  };
-  plugin.settings.roxyGestureMemory = normalized;
-  return normalized;
+  });
+  return target;
 }
 
 function recordWandRelationUsed(plugin) {
@@ -1421,15 +1426,42 @@ function bindRoxyLeafBoundsAnchor(targetEl, hostEl) {
     hostEl.closest(".bangumi-score-dashboard-view") ||
     hostEl;
 
+  let ro = null;
+  let observedInner = null;
+  let observedDesk = null;
   let rafId = null;
   const syncBounds = () => {
     rafId = null;
     if (!targetEl.isConnected || !paneEl.isConnected) return;
     const rect = paneEl.getBoundingClientRect();
+    const innerEl = paneEl.querySelector(".bangumi-score-dashboard-view, .view-content");
+    const deskEl = paneEl.querySelector(".curator-desk-root");
+    if (ro) {
+      if (innerEl && innerEl !== paneEl && innerEl !== observedInner) {
+        try { ro.observe(innerEl); observedInner = innerEl; } catch (_) {}
+      }
+      if (deskEl && deskEl !== paneEl && deskEl !== innerEl && deskEl !== observedDesk) {
+        try { ro.observe(deskEl); observedDesk = deskEl; } catch (_) {}
+      }
+    }
+
+    let effRight = rect.right;
+    let effWidth = rect.width;
+    let effHeight = rect.height;
+    for (const cand of [innerEl, deskEl]) {
+      if (cand && cand.isConnected) {
+        const cr = cand.getBoundingClientRect();
+        if (cr.width >= 48 && cr.height >= 48) {
+          effRight = Math.min(effRight, cr.right);
+          effWidth = Math.min(effWidth, cr.width);
+        }
+      }
+    }
+
     const vw = Math.max(320, window.innerWidth || 1280);
     const vh = Math.max(240, window.innerHeight || 800);
 
-    if (rect.width < 48 || rect.height < 48 || rect.right <= 0 || rect.bottom <= 0 || rect.left >= vw || rect.top >= vh) {
+    if (effWidth < 48 || effHeight < 48 || effRight <= 0 || rect.bottom <= 0 || rect.left >= vw || rect.top >= vh) {
       targetEl.classList.add("is-pane-hidden");
       return;
     }
@@ -1440,17 +1472,30 @@ function bindRoxyLeafBoundsAnchor(targetEl, hostEl) {
     const hasFloatingNav = Boolean(
       document.body && document.body.classList.contains("is-floating-nav")
     );
-    const isCompactPane = !isMobileLayout && rect.width <= 760;
-    const isTightPane = !isMobileLayout && rect.width <= 560;
+    if (isMobileLayout || effWidth > 480) {
+      delete targetEl.dataset.roxyNarrowUserExpanded;
+      const bEl = targetEl.querySelector(".curator-roxy-bubble");
+      if (bEl) bEl.classList.remove("is-narrow-user-open");
+    }
+    const isNarrowCollapsed =
+      !isMobileLayout && effWidth <= 480 && targetEl.dataset.roxyNarrowUserExpanded !== "1";
+    const isCompactPane = !isMobileLayout && !isNarrowCollapsed && effWidth <= 760;
+    const isTightPane = !isMobileLayout && !isNarrowCollapsed && effWidth <= 560;
+    targetEl.classList.toggle("is-narrow-pane-collapsed", isNarrowCollapsed);
     targetEl.classList.toggle("is-compact-pane", isCompactPane);
     targetEl.classList.toggle("is-tight-pane", isTightPane);
     targetEl.classList.toggle("is-mobile-roxy", isMobileLayout);
+    if (typeof targetEl._onNarrowPaneCollapseChange === "function") {
+      targetEl._onNarrowPaneCollapseChange(isNarrowCollapsed);
+    }
 
-    const padRight = isMobileLayout ? 10 : isTightPane ? 8 : isCompactPane ? 12 : 20;
+    const padRight = isMobileLayout ? 10 : isNarrowCollapsed ? 8 : isTightPane ? 8 : isCompactPane ? 12 : 20;
     const padBottom = isMobileLayout
       ? hasFloatingNav
         ? 88
         : 66
+      : isNarrowCollapsed
+      ? 8
       : isTightPane
       ? 10
       : isCompactPane
@@ -1478,9 +1523,9 @@ function bindRoxyLeafBoundsAnchor(targetEl, hostEl) {
       anc = anc.parentElement;
     }
 
-    const rightPx = Math.max(8, Math.round(Math.max(0, cbRight - Math.min(cbRight, rect.right)) + padRight));
+    const rightPx = Math.max(8, Math.round(Math.max(0, cbRight - Math.min(cbRight, effRight)) + padRight));
     const bottomPx = Math.max(8, Math.round(Math.max(0, cbBottom - Math.min(cbBottom, rect.bottom)) + padBottom));
-    const maxBubbleW = Math.max(176, Math.min(268, Math.round(rect.width - 76)));
+    const maxBubbleW = Math.max(156, Math.min(268, Math.round(effWidth - 36)));
 
     targetEl.style.right = `${rightPx}px`;
     targetEl.style.bottom = `${bottomPx}px`;
@@ -1492,10 +1537,6 @@ function bindRoxyLeafBoundsAnchor(targetEl, hostEl) {
     rafId = requestAnimationFrame(syncBounds);
   };
 
-  syncBounds();
-  window.addEventListener("resize", scheduleSync, { passive: true });
-
-  let ro = null;
   if (typeof ResizeObserver !== "undefined") {
     ro = new ResizeObserver(scheduleSync);
     ro.observe(paneEl);
@@ -1503,6 +1544,9 @@ function bindRoxyLeafBoundsAnchor(targetEl, hostEl) {
       ro.observe(document.body);
     }
   }
+  syncBounds();
+  targetEl._syncRoxyBoundsNow = syncBounds;
+  window.addEventListener("resize", scheduleSync, { passive: true });
 
   return () => {
     if (rafId !== null) {
@@ -2570,6 +2614,9 @@ function mountRoxy2DMascot(plugin, container, state, helpers = {}) {
   unplushieBtn.title = `解除米格路德替身玩偶术，把躲起来喝甜茶的${mascotName}真身唤回页面`;
 
   const getDockModeBtnLabel = () => {
+    if (!isMobile && widget.classList.contains("is-narrow-pane-collapsed")) {
+      return `✦ ${mascotName}`;
+    }
     if (isCurrentlyMinimized()) {
       return isMobile ? `✦ ${mascotName}` : `✦ ${mascotName} [展开]`;
     }
@@ -2579,6 +2626,9 @@ function mountRoxy2DMascot(plugin, container, state, helpers = {}) {
     return plugin.settings.roxyDockExpandOnClickOnly ? "固定底栏" : "点立绘展栏";
   };
   const getDockModeBtnTitle = () => {
+    if (!isMobile && widget.classList.contains("is-narrow-pane-collapsed")) {
+      return `当前处于窄栏自动收折态 · 点击临时展开${mascotName}对话气泡`;
+    }
     if (isCurrentlyMinimized()) {
       return `展开${mascotName}馆藏记录员`;
     }
@@ -2595,6 +2645,10 @@ function mountRoxy2DMascot(plugin, container, state, helpers = {}) {
     text: getDockModeBtnLabel()
   });
   nameTagBtn.title = getDockModeBtnTitle();
+  widget._onNarrowPaneCollapseChange = () => {
+    nameTagBtn.textContent = getDockModeBtnLabel();
+    nameTagBtn.title = getDockModeBtnTitle();
+  };
 
   let dockRevealTimer2D = null;
   let isDockHovered2D = false;
@@ -2737,7 +2791,13 @@ function mountRoxy2DMascot(plugin, container, state, helpers = {}) {
       bubbleTimer = null;
     }
     activeDismissHintType = null;
-    bubble.classList.remove("is-visible", "roxy-bubble-popping", "is-pull-hint-bubble", "is-wand-hint-bubble");
+    bubble.classList.remove(
+      "is-visible",
+      "is-narrow-user-open",
+      "roxy-bubble-popping",
+      "is-pull-hint-bubble",
+      "is-wand-hint-bubble"
+    );
     bubble.classList.add("is-hidden");
     bubbleFooter.classList.add("is-hidden");
   };
@@ -2791,17 +2851,28 @@ function mountRoxy2DMascot(plugin, container, state, helpers = {}) {
         hostEl.closest(".workspace-leaf-content") ||
         hostEl.closest(".bangumi-score-dashboard-view") ||
         hostEl;
-      const paneWidth =
+      const innerEl = paneEl?.querySelector?.(".bangumi-score-dashboard-view, .view-content");
+      const deskEl = paneEl?.querySelector?.(".curator-desk-root");
+      let effPaneWidth =
         (paneEl && paneEl.getBoundingClientRect().width) ||
         (typeof window !== "undefined" ? window.innerWidth : 1280);
-      const isTightPane2D = paneWidth > 0 && paneWidth <= 540;
+      for (const cand of [innerEl, deskEl]) {
+        if (cand && cand.isConnected) {
+          const cw = cand.getBoundingClientRect().width;
+          if (cw >= 48) effPaneWidth = Math.min(effPaneWidth, cw);
+        }
+      }
+      const isNarrowCollapsedNow =
+        widget.classList.contains("is-narrow-pane-collapsed") || (!isMobile && effPaneWidth > 0 && effPaneWidth <= 480 && widget.dataset.roxyNarrowUserExpanded !== "1");
+      const isTightPane2D = effPaneWidth > 0 && effPaneWidth <= 540;
       const allowAutoBubbleOnTightPane =
         Boolean(record.userInitiated) ||
         String(record.type || "").startsWith("poke") ||
         record.type === "roxy:hd_pack_installed";
-      if (isTightPane2D && !allowAutoBubbleOnTightPane) {
+      if ((isNarrowCollapsedNow || isTightPane2D) && !allowAutoBubbleOnTightPane) {
         hideBubble();
       } else {
+        bubble.classList.toggle("is-narrow-user-open", Boolean(allowAutoBubbleOnTightPane));
         bubble.classList.remove("is-hidden");
         bubble.classList.add("is-visible");
         triggerBubblePop();
@@ -3569,10 +3640,23 @@ function mountRoxy2DMascot(plugin, container, state, helpers = {}) {
     }
   };
 
-  // 底部最左侧按钮：最小化时点击展开；移动端展开态点击即收起；桌面端作为常驻/自动收起切换器
+  // 底部最左侧按钮：最小化或窄栏自动收起时点击展开；移动端展开态点击即收起；桌面端作为常驻/自动收起切换器
   nameTagBtn.onclick = async (e) => {
     e.preventDefault();
     e.stopPropagation();
+    if (!isMobile && widget.classList.contains("is-narrow-pane-collapsed")) {
+      widget.dataset.roxyNarrowUserExpanded = "1";
+      widget.classList.remove("is-narrow-pane-collapsed", "is-minimized");
+      widget.classList.add("is-expanded");
+      bubble.classList.add("is-narrow-user-open");
+      nameTagBtn.textContent = getDockModeBtnLabel();
+      nameTagBtn.title = getDockModeBtnTitle();
+      minBtn.textContent = "最小化";
+      minBtn.title = "收拢回窄栏右下角名牌";
+      if (typeof widget._syncRoxyBoundsNow === "function") widget._syncRoxyBoundsNow();
+      restoreToPrimary();
+      return;
+    }
     if (isCurrentlyMinimized()) {
       await setMinimizedState(false);
       widget.classList.remove("is-minimized");
@@ -3618,6 +3702,13 @@ function mountRoxy2DMascot(plugin, container, state, helpers = {}) {
   minBtn.onclick = async (e) => {
     e.preventDefault();
     e.stopPropagation();
+    if (!isMobile && widget.dataset.roxyNarrowUserExpanded === "1") {
+      widget.dataset.roxyNarrowUserExpanded = "0";
+      widget.classList.add("is-narrow-pane-collapsed");
+      hideBubble();
+      if (typeof widget._syncRoxyBoundsNow === "function") widget._syncRoxyBoundsNow();
+      return;
+    }
     const nextMin = !isCurrentlyMinimized();
     await setMinimizedState(nextMin);
     widget.classList.toggle("is-minimized", nextMin);
@@ -3963,6 +4054,12 @@ function getRoxy2DMascotStyles() {
     ".curator-roxy-widget.is-pane-hidden,.curator-roxy-wakeup-pill.is-pane-hidden{opacity:0 !important;visibility:hidden !important;pointer-events:none !important;}",
     ".curator-roxy-widget.is-compact-pane:not(.is-pinball-rampage){transform:scale(0.86);}",
     ".curator-roxy-widget.is-tight-pane:not(.is-pinball-rampage){transform:scale(0.76);}",
+    ".curator-roxy-widget.is-narrow-pane-collapsed:not(.is-pinball-rampage){transform:none !important;right:8px;bottom:8px;z-index:38;}",
+    ".curator-roxy-widget.is-narrow-pane-collapsed .curator-roxy-stage{height:0 !important;margin-bottom:0 !important;opacity:0 !important;pointer-events:none !important;overflow:hidden !important;clip-path:inset(0) !important;}",
+    ".curator-roxy-widget.is-narrow-pane-collapsed .curator-roxy-bubble:not(.is-narrow-user-open){display:none !important;}",
+    ".curator-roxy-widget.is-narrow-pane-collapsed .curator-roxy-ctrl-group{display:none !important;}",
+    ".curator-roxy-widget.is-narrow-pane-collapsed .curator-roxy-dock-bar{height:26px !important;min-height:26px !important;max-height:26px !important;max-width:none !important;padding:0 10px !important;margin:0 !important;opacity:0.94 !important;pointer-events:auto !important;transform:none !important;border-radius:999px !important;box-shadow:0 4px 12px rgba(28,20,12,0.14) !important;}",
+    ".curator-roxy-widget.is-narrow-pane-collapsed .curator-roxy-name-btn{font-size:12px !important;padding:0 !important;}",
     ".curator-roxy-widget.is-pinball-rampage{z-index:999 !important;pointer-events:none !important;}",
     /* 纸本档案风对话气泡 */
     ".curator-roxy-bubble{pointer-events:auto;max-width:var(--roxy-pane-max-bubble-w,268px);padding:9px 12px;margin-right:4px;margin-bottom:6px;border-radius:11px 11px 3px 11px;border:1px solid color-mix(in srgb, #8f683d 44%, var(--background-modifier-border));background:color-mix(in srgb, var(--background-primary) 96%, #f6efe3 4%);box-shadow:0 8px 22px rgba(38,28,18,0.13);transform-origin:88% 100%;transition:opacity .18s ease,transform .18s ease;}",
@@ -4011,8 +4108,8 @@ function getRoxy2DMascotStyles() {
     ".curator-roxy-widget.is-pinball-rampage .curator-roxy-hit-zone{pointer-events:none !important;}",
     /* 底部轻量控制名牌：支持常驻显示或「点击看板娘后才长出底部小横条 (.is-dock-auto-collapse)」 */
     ".curator-roxy-dock-bar{position:relative;z-index:2;pointer-events:auto;display:inline-flex;align-items:center;gap:4px;padding:3px 8px;margin-bottom:2px;max-width:480px;max-height:42px;border-radius:999px;border:1px solid color-mix(in srgb, #8f683d 38%, var(--background-modifier-border));background:color-mix(in srgb, var(--background-primary) 96%, #f5ede0 4%);box-shadow:0 4px 12px rgba(34,24,14,0.12);transform-origin:85% 0%;transition:transform 0.24s cubic-bezier(0.34,1.56,0.64,1),opacity 0.18s ease,max-width 0.24s ease,max-height 0.24s ease,padding 0.2s ease;}",
-    ".curator-roxy-widget.is-dock-auto-collapse:not(.is-minimized):not(.is-runaway):not(.is-plushie-mode):not(.is-dock-revealed) .curator-roxy-dock-bar{max-width:0 !important;max-height:0 !important;padding:0 !important;margin:0 !important;border-width:0 !important;opacity:0 !important;transform:translateY(-8px) scale(0.82) !important;pointer-events:none !important;overflow:hidden !important;}",
-    ".curator-roxy-widget.is-dock-auto-collapse:not(.is-minimized):not(.is-runaway):not(.is-plushie-mode):not(.is-dock-revealed) .curator-roxy-stage{margin-bottom:0;}",
+    ".curator-roxy-widget.is-dock-auto-collapse:not(.is-minimized):not(.is-narrow-pane-collapsed):not(.is-runaway):not(.is-plushie-mode):not(.is-dock-revealed) .curator-roxy-dock-bar{max-width:0 !important;max-height:0 !important;padding:0 !important;margin:0 !important;border-width:0 !important;opacity:0 !important;transform:translateY(-8px) scale(0.82) !important;pointer-events:none !important;overflow:hidden !important;}",
+    ".curator-roxy-widget.is-dock-auto-collapse:not(.is-minimized):not(.is-narrow-pane-collapsed):not(.is-runaway):not(.is-plushie-mode):not(.is-dock-revealed) .curator-roxy-stage{margin-bottom:0;}",
     ".curator-roxy-widget.is-pinball-rampage .curator-roxy-dock-bar{transform:translateY(28px) scale(0.9) !important;opacity:0 !important;pointer-events:none !important;}",
     ".curator-roxy-summon-btn,.curator-roxy-unplushie-btn{display:none;cursor:pointer;padding:4px 10px;border:none;border-radius:999px;background:linear-gradient(135deg,#8f683d,#b8543d);color:#fffdf9;font-size:12px;font-weight:700;line-height:1.3;box-shadow:0 4px 12px rgba(184,84,61,0.28);transition:transform .15s ease,filter .15s ease;white-space:nowrap;}",
     ".curator-roxy-summon-btn:hover,.curator-roxy-unplushie-btn:hover{transform:translateY(-1px) scale(1.02);filter:brightness(1.08);}",
@@ -5673,6 +5770,7 @@ module.exports = {
   buildRoxy3DAnimePullEasterEgg,
   applyMouthBandageGeometry,
   buildRoxyConsultationDeck,
+  bindRoxyLeafBoundsAnchor,
   mountRoxy2DMascot,
   syncTopbarRoxyButton,
   getRoxy2DMascotStyles,

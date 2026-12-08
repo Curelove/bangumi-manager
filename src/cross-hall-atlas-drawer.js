@@ -800,6 +800,11 @@ function openCrossHallAtlasDrawer(plugin, seed, vaultAnimeItems, callbacks) {
   const drawer = el("aside", "bm100-atl bm7-root", { role: "dialog", "aria-modal": "true", "aria-label": "作品关联" });
   drawer.setAttribute("data-bm7-theme", appearance.theme || "follow");
   drawer.setAttribute("data-bm7-motion", appearance.motion ? "on" : "off");
+  drawer.setAttribute(
+    "data-bm7-motion-tier",
+    appearance.motionLevel || (appearance.motion === false ? "off" : "full")
+  );
+  drawer.setAttribute("data-bm8-cel-fx", appearance.celFx || "prism");
   layer.appendChild(scrim);
   layer.appendChild(drawer);
 
